@@ -93,6 +93,7 @@ try {
   const mouse=(type,x,y,extra={})=>send('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1,...extra});
   const center=selector=>js("(()=>{const r=document.querySelector("+JSON.stringify(selector)+").getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()");
   await send('Page.bringToFront');
+  await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
   await until('document.hasFocus()');
   await js(`window.mouseLog=[];
     for (const type of ['pointerdown','pointermove','pointerup','pointercancel','blur','error']) window.addEventListener(type,e=>mouseLog.push([e.type,e.target?.id,e.target?.className,e.clientX,e.clientY,e.buttons,e.message]),true);`);
@@ -307,10 +308,13 @@ try {
     })()`);
     assert.deepEqual(samples,[32,160,96,224]);
   }
-  await click('applyCrop');await click('backEdit');await click('closePreview');await sleep(90);
+  await click('applyCrop');await click('backEdit');
+  // A busy hosted desktop can skip the first 90 ms of frames. Sample the transition synchronously.
   assert.equal(await js("getComputedStyle(preview).display"),'grid');
-  await sleep(300);
-  assert.equal(await js("getComputedStyle(preview).display"),'none');
+  assert.equal(await js("getComputedStyle(preview).transitionBehavior"),'allow-discrete');
+  assert.equal(await js("getComputedStyle(preview).transitionDuration"),'0.32s');
+  await click('closePreview');
+  await until("getComputedStyle(preview).display==='none'");
   assert.ok(await js("!preview.open"));
   await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   assert.equal(await js('getComputedStyle(preview).transitionDuration'),'0s');

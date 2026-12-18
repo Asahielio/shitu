@@ -9,11 +9,13 @@ import { Library, digest, exportName } from '../app/library.js';
 const sample = new URL('../src/icon.png', import.meta.url);
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), '拾图-test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const make = async name => { const path = join(root, name); await mkdir(path); return path; };
   const path = await make('素材库');
   let library = await Library.open(path, true);
-  t.after(async () => { if (library) await library.close().catch(() => {}); });
+  t.after(async () => {
+    if (library?.db.isOpen) await library.close();
+    await rm(root,{ recursive:true, force:true, maxRetries:3 });
+  });
   return { root, path, make, get library() { return library; },
     async reopen() { await library.close(); library = await Library.open(path); return library; } };
 }
