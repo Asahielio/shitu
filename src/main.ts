@@ -1,8 +1,9 @@
 import { app, clipboard, ClipboardItem, BrowserWindow, dialog, ipcMain, Menu, nativeImage, protocol, session, shell } from 'electron';
-import { mkdtemp, mkdir, realpath, rename, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, message, within } from './library.js';
+import { atomicRecord, discover, matches, remember } from './discovery.js';
 import { randomUUID } from 'node:crypto';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'shitu-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
@@ -20,6 +21,12 @@ let requestedDrag = '';
 let pendingDrag: { token: string, id: string, paths: string[] } | undefined;
 let retryBatch: { id: string, epoch: number, collection: string | null, paths: string[] } | undefined;
 let startupError = '';
+let discoveryError = '';
+let candidates: Array<{root:string,id:string}> = [];
+const home = () => process.env.SHITU_SMOKE_PROFILE ? dirname(app.getPath('userData')) : app.getPath('home');
+const pictures = () => process.env.SHITU_SMOKE_PROFILE ? join(home(),'Pictures') : app.getPath('pictures');
+const lastFile = () => join(app.getPath('userData'),'last-library.json');
+const findLibraries = (search=false) => discover(home(),pictures(),search);
 const runningThumbs = new Map<string, Promise<Buffer | undefined>>();
 let dragRoot: string;
 let mediaTail = Promise.resolve();
@@ -62,6 +69,7 @@ async function safePath(path: string) {
   const canonical = await realpath(path);
   const program = dirname(app.getPath('exe'));
   const base = process.platform === 'darwin' ? join(program,'../..') : program;
+  if (within(join(home(),'.shitu-libraries'),canonical)) throw new Error('请选择索引以外的目录');
   for (const dir of [app.getPath('userData'), ...(app.isPackaged ? [base] : [])]) {
     if (within(await realpath(dir), canonical)) throw new Error('请选择安装和程序配置目录以外的位置，建议使用「图片」文件夹');
   }
@@ -86,12 +94,12 @@ async function setLibrary(path: string, create = false, interactive = false) {
   retryBatch = undefined;
   startupError = '';
   if (old) await old.close();
-  const location = join(app.getPath('userData'), 'last-library.json');
-  const tmp = location + '.' + randomUUID();
-  try {
-    await writeFile(tmp, JSON.stringify({ path: next.root }), {flag:'wx',flush:true});
-    await rename(tmp, location);
-  } catch { startupError = '无法记住库位置，下次请手动打开素材库'; }
+  discoveryError = '';
+  let id;
+  try { id = await remember(home(),next.root); }
+  catch { discoveryError = '重装自动查找登记未完成，请记下库位置并检查权限'; }
+  try { await atomicRecord(lastFile(),{path:next.root,id}); }
+  catch { startupError = '无法记住库位置，下次请手动打开素材库'; }
   return true;
 }
 function progress(value: any) { if (!win.isDestroyed()) win.webContents.send('progress', value); }
@@ -246,12 +254,21 @@ app.whenReady().then(async () => {
       return result.added ? '已存入「全部素材」' : '库中已有相同图片';
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, true);
-  handler('state', () => ({ startupError, root:library?.root, protectionError:library?.protectionError,
+  handler('state', () => ({ startupError, discoveryError, root:library?.root, protectionError:library?.protectionError,
     lastPoint:library?.lastPoint, undoCount:library?.undoStack.length, issues: library?.issues().map(({ id, name, error }) => ({ id, name, error })) ?? [], name: library?.root.split(/[\\/]/).pop(), epoch: mediaEpoch, importing, ...library?.navigation() }));
   handler('choose-library', async (create) => {
     const [path] = await pick(['openDirectory', 'createDirectory'], create ? '选择空文件夹新建库' : '打开素材库');
     return path ? setLibrary(path, Boolean(create), true) : false;
   }, true);
+  handler('find-libraries',async () => {
+    candidates = (await findLibraries(true)).items;
+    return candidates.map(item=>item.root);
+  },true);
+  handler('open-found',async index => {
+    const item = candidates[index];
+    if (!item || !await matches(item.root,item.id)) throw new Error('图库位置发生变化，请重新查找');
+    return setLibrary(item.root,false,true);
+  },true);
   handler('close-library', async () => {
     const old = library;
     library = undefined;
@@ -259,7 +276,8 @@ app.whenReady().then(async () => {
     pendingDrag = undefined;
     mediaEpoch++;
     await old?.close();
-    await rm(join(app.getPath('userData'), 'last-library.json'), { force: true });
+    discoveryError = '';
+    await atomicRecord(lastFile(),{closed:true});
   }, true);
   handler('browse', filters => library?.list(filters) ?? []);
   handler('choose-import', async (folders, collection) => runImport(await pick(
@@ -345,10 +363,22 @@ app.whenReady().then(async () => {
     const error = await shell.openPath(path);
     if (error) throw new Error(error);
   }, true);
+  // A normal close is deliberate. A missing or truncated profile after reinstall is recoverable.
   try {
-    const { path } = JSON.parse(await readFile(join(app.getPath('userData'), 'last-library.json'), 'utf8'));
-    await setLibrary(path).catch(e => { startupError = e.code === 'ENOENT' ? '未找到上次的素材库，请检查硬盘或手动打开原库' : message(e); });
-  } catch (error) { if (error.code !== 'ENOENT') startupError = message(error); }
+    const saved = await readFile(lastFile(),'utf8').then(JSON.parse).catch(()=>null);
+    if (saved?.closed !== true) {
+      const usable = saved?.path && (saved.id ? await matches(saved.path,saved.id) :
+        await stat(join(saved.path,'library.sqlite')).then(s=>s.isFile(),()=>false));
+      if (usable) await setLibrary(saved.path);
+      else {
+        const {preferred,known} = await findLibraries();
+        if (preferred && (!saved?.id || saved.id === preferred.id)) {
+          await setLibrary(preferred.root);
+          startupError = '已自动找回上次使用的素材库';
+        } else if (known || saved?.path) startupError = '上次的图库未连接或有多个副本，请用「查找本机图库」选择';
+      }
+    }
+  } catch (error) { startupError = message(error); }
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 790, minHeight: 590,
     icon: fileURLToPath(new URL('./icon.png', import.meta.url)),

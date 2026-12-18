@@ -1,12 +1,12 @@
 # 拾图使用说明
 
-[返回主页](../README.md) · [下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.11)
+[返回主页](../README.md) · [下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.12)
 
 ## 安装或升级
 
 - **Windows**　选择文件名以 `win-x64.exe` 结尾的安装包，双击安装。安装后从开始菜单打开「拾图」。
 - **Mac**　在「关于本机」中确认芯片为 Apple M 系列。打开 `mac-arm64.dmg`，将 Shitu 拖入「应用程序」。从「应用程序」启动，随后可推出磁盘映像。
-- **已有旧版**　先在「素材库 → 创建备份」中备份，再完全退出旧版。使用同一账户安装新版。若没有自动打开原来的库，点「打开库」选择原文件夹。
+- **已有旧版**　先在「素材库 → 创建备份」中备份，再完全退出旧版。使用同一账户安装新版。重装后会查找上次登记的本机图库。若没有自动打开，先点「查找本机图库」，再试「打开库」选择原文件夹。
 
 两个安装包均未签名，Mac 版未公证。如果系统阻止安装，请先核对下载来源和校验值，保留系统安全设置。仍然无法启动时，记录提示并[反馈问题](https://github.com/Asahielio/shitu/issues/new/choose)。
 
@@ -74,16 +74,16 @@
 <a id="verify"></a>
 ## 核对下载文件（可选）
 
-从同一版本发布页下载 [SHA256SUMS.txt](https://github.com/Asahielio/shitu/releases/download/v0.1.11/SHA256SUMS.txt)，放在安装包旁。在下载目录打开终端，按系统执行下列命令，将输出的哈希值与文件中对应行逐位比较，字母大小写可忽略。若不同，请勿运行。
+从同一版本发布页下载 [SHA256SUMS.txt](https://github.com/Asahielio/shitu/releases/download/v0.1.12/SHA256SUMS.txt)，放在安装包旁。在下载目录打开终端，按系统执行下列命令，将输出的哈希值与文件中对应行逐位比较，字母大小写可忽略。若不同，请勿运行。
 
 Windows PowerShell
 
 ```powershell
-Get-FileHash .\Shitu-0.1.11-win-x64.exe -Algorithm SHA256
+Get-FileHash .\Shitu-0.1.12-win-x64.exe -Algorithm SHA256
 ```
 
 macOS 终端
 
 ```sh
-shasum -a 256 Shitu-0.1.11-mac-arm64.dmg
+shasum -a 256 Shitu-0.1.12-mac-arm64.dmg
 ```

@@ -102,3 +102,4 @@ footer button {white-space:nowrap;padding:5px 8px}
 
 #fields p {overflow-wrap:anywhere; max-width:440px; margin:0; line-height:1.65}
 footer #warning {color:var(--mark); font-weight:600}
+#fields select {max-width:min(420px,72vw)}

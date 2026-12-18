@@ -137,8 +137,9 @@ async function refresh() {
     dragKey = dragPending = dragToken = '';
   }
   state = snapshot;
-  $('warning').hidden = !state.protectionError;
-  $('warning').title = state.protectionError || '';
+  $('warning').hidden = !state.protectionError && !state.discoveryError;
+  $('warning').textContent = state.protectionError ? '备份异常' : '自动查找异常';
+  $('warning').title = state.protectionError || state.discoveryError || '';
   $('undo').title = '撤销整理 · 可撤销 ' + (state.undoCount || 0) + ' 步';
   if (collection && !state.collections?.some(group => group.id === collection)) collection = '';
   const side = $('collections').parentElement!;
@@ -507,12 +508,26 @@ async function edit(change: any) { await api.edit(selectedIds(), change); await 
 
 click('new', async () => { if (await api.chooseLibrary(true)) { notice(''); await refresh(); } });
 click('open', async () => { if (await api.chooseLibrary(false)) { notice(''); await refresh(); } });
+click('findLibraries', async () => {
+  notice('正在查找本机图库…');
+  const paths = await api.findLibraries();
+  if (!paths.length) return notice('未找到已登记的图库，请连接原硬盘或用「打开库」选择原文件夹');
+  notice('');
+  const select = document.createElement('select');
+  select.name = 'index';
+  paths.forEach((path,i)=>select.add(new Option(path,String(i))));
+  const label = node('p',paths[0]);
+  select.onchange = () => {label.textContent = paths[select.selectedIndex];};
+  const choice = await ask('查找本机图库',[select,label,node('p','仅列出当前账户已登记且在线的图库。其他位置请用「打开库」。')]);
+  if (choice && await api.openFound(Number(choice.index))) await refresh();
+});
 click('close', async () => { await api.closeLibrary(); await refresh(); notice(''); });
 const pointTime = (id: string) => new Date(Number(id.slice(0,13))).toLocaleString('zh-CN',{hour12:false});
 click('warning', () => $('protection').click());
 click('protection', async () => {
   const fields = [
     node('p','素材库位置　' + state.root),
+    node('p',state.discoveryError || '已登记本机位置，重装后可自动找回。'),
     node('p','本地恢复点　' + (state.lastPoint ? pointTime(state.lastPoint) : '尚未创建')),
     node('p',state.protectionError ? '自动备份异常　' + state.protectionError : '最近 20 个版本保存在库内的 .shitu-history 文件夹。同盘副本无法防止硬盘故障，请定期在另一块盘创建备份。'),
     node('p','确定后校验数据库和所有原件（含回收站），并检查恢复副本。大库可能需要几分钟。')

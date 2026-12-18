@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('shitu', {
   cancel: invoke('cancel-import'), edit: invoke('edit'), collection: invoke('collection'),
   removeCollection: invoke('remove-collection'), undo: invoke('undo'), purge: invoke('purge'), export: invoke('export'),
   prepareDrag: invoke('prepare-drag'), startDrag: token => ipcRenderer.send('drag-out', token),
+  findLibraries: invoke('find-libraries'), openFound: invoke('open-found'),
   history: invoke('history'), restorePoint: invoke('restore-point'),
   audit: invoke('audit'), recoverOriginal: invoke('recover-original'),
   backup: invoke('backup'), restore: invoke('restore'), openImage: invoke('open-image'),

@@ -66,13 +66,26 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Invoke-WebRequest https://github.com/Asahielio/shitu/releases/download/v0.1.10/Shitu-0.1.10-win-x64.exe -OutFile previous.exe
-          if ((Get-FileHash previous.exe).Hash -ne '4cff0f52b950ce19c5b5b422a19a355405890169e5178dfacee2ecab77ba79cf') { throw 'Previous package mismatch' }
-          ./scripts/windows-install.ps1
+          curl.exe --fail --silent --show-error --location --connect-timeout 10 --max-time 45 https://github.com/Asahielio/shitu/releases/download/v0.1.10/Shitu-0.1.10-win-x64.exe -o previous.exe
+          if ($LASTEXITCODE -eq 0) {
+            if ((Get-FileHash previous.exe).Hash -ne '4cff0f52b950ce19c5b5b422a19a355405890169e5178dfacee2ecab77ba79cf') { throw 'Previous package mismatch' }
+            Write-Host 'Testing the published v0.1.10 installer'
+          } else {
+            Write-Host 'Release download unavailable. Building v0.1.10 from the pinned commit.'
+            node node_modules/electron-builder/out/cli/cli.js --projectDir previous --win nsis --x64 --publish never --config.win.signExecutable=false --config.compression=store
+            if ($LASTEXITCODE) { throw 'Previous build failed' }
+            Copy-Item previous/dist/Shitu-0.1.10-win-x64.exe previous.exe -Force
+          }
+      - name: 实测安装、升级、卸载及移除配置后的自动找回
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./scripts/windows-install.ps1
       - if: runner.os == 'macOS'
         run: |
           npm run dist:mac -- --config.mac.identity=null
           hdiutil verify dist/*.dmg
+          node scripts/reinstall-smoke.mjs dist/mac-arm64/Shitu.app/Contents/MacOS/Shitu
           node scripts/viewer-smoke.mjs dist/mac-arm64/Shitu.app/Contents/MacOS/Shitu
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

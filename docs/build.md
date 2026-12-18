@@ -1,6 +1,6 @@
 # 从源码运行拾图
 
-普通用户请直接[下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.11)。以下步骤面向开发者。
+普通用户请直接[下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.12)。以下步骤面向开发者。
 
 ## 环境与测试
 
@@ -29,7 +29,7 @@ npm start
 | Windows x64 | `npm run dist:win` | 当前用户安装的 NSIS EXE |
 | Apple 芯片 Mac | `npm run dist:mac` | ARM64 DMG |
 
-产物在 `dist/`。打包可能下载工具和运行时，不会自动发布。0.1.11 的 Windows 包在 Mac 交叉构建，附加参数为 `--config.win.signExecutable=false --config.compression=store`。Mac 包使用 `--config.mac.identity=null`。保留 Electron 和 Chromium 随包附带的第三方声明。
+产物在 `dist/`。打包可能下载工具和运行时，不会自动发布。Windows 发布包在 Windows 上构建，本地也可在 Mac 交叉构建，附加参数为 `--config.win.signExecutable=false --config.compression=store`。Mac 包使用 `--config.mac.identity=null`。保留 Electron 和 Chromium 随包附带的第三方声明。
 
 ## 桌面回归
 
@@ -48,5 +48,7 @@ node scripts/viewer-smoke.mjs "/Applications/Shitu.app/Contents/MacOS/Shitu"
 ## 版本发布
 
 本地打包命令仅生成本地文件。推送到原仓库 main 后，GitHub Actions 检查 package.json 和锁文件版本号。已有标签时跳过。发布新版本时递增两处版本，更新下载地址、使用说明和发布说明后一起推送。两端构建和测试通过后，自动创建对应的预发布，附带 EXE、DMG、快速入门和 SHA-256。失败时检查 Actions 日志，修复后重新推送或从 main 手动运行。不要覆盖已有版本。
+
+Windows 安装测试先校验历史安装包，下载超时才用固定提交构建旧包。卸载后移走临时配置，再安装并验证真实窗口能从独立索引找回原图、分组、备注与标签。
 
 每个版本都要保留旧库迁移、坏库恢复、原件校验、卸载重装和失败阻断测试。当前兼容基线是 v0.1.10。变更库格式时，增加最近正式版和旧格式样本，先验证迁移前备份与回退路径。脚本 scripts/windows-install.ps1 只能在临时 Windows 托管执行器中运行。

@@ -12,7 +12,8 @@ New-Item -ItemType Directory -Path $root,$db,$env:SHITU_SMOKE_PROFILE | Out-Null
 $env:TEST_LIBRARY = $db
 function Invoke-Installer([string]$path,[string]$flags,[int]$expected=0) {
   Write-Host "Run $path $flags (expect $expected)"
-  $proc = Start-Process -FilePath $path -ArgumentList $flags -PassThru -Wait
+  $proc = Start-Process -FilePath $path -ArgumentList $flags -PassThru
+  if (!$proc.WaitForExit(120000)) { throw "Installer timed out: $path" }
   if ($proc.ExitCode -ne $expected) { throw "$path exited $($proc.ExitCode), expected $expected" }
 }
 function Test-Library {
@@ -40,6 +41,11 @@ Test-Library
 Invoke-Installer $setup '/S'
 Test-Binary
 Test-Library
+node scripts/reinstall-smoke.mjs $exe before
+if ($LASTEXITCODE) { throw 'First launch failed' }
+foreach ($hidden in @("$root/.shitu-libraries","$db/.shitu-history")) {
+  if (!((Get-Item -Force $hidden).Attributes -band [IO.FileAttributes]::Hidden)) { throw "Not hidden: $hidden" }
+}
 $uninstall = (Get-Item "$dir/Uninstall *.exe").FullName
 Invoke-Installer $uninstall '/S'
 # NSIS can relaunch its uninstaller in TEMP. The parent exits before cleanup.
@@ -53,8 +59,11 @@ if (Test-Path $dir) {
 }
 Write-Host 'Uninstall removed the program. Verifying the library before reinstall.'
 Test-Library
+Move-Item -LiteralPath $env:SHITU_SMOKE_PROFILE -Destination "$root/removed-profile"
+New-Item -ItemType Directory -Path $env:SHITU_SMOKE_PROFILE | Out-Null
 Invoke-Installer $setup "/S /D=$dir"
 Test-Binary
-Test-Library
+node scripts/reinstall-smoke.mjs $exe after
+if ($LASTEXITCODE) { throw 'Automatic rediscovery failed after reinstall' }
 node scripts/viewer-smoke.mjs $exe
 if ($LASTEXITCODE) { throw 'Installed app smoke test failed' }
