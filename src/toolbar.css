@@ -1,0 +1,74 @@
+/* Keep zoom controls anchored while the editing shelf opens above them. */
+#previewDialog header {gap:4px;padding:7px 12px}
+#dimensions,#region,#editing label {font-size:12px;color:var(--muted);white-space:nowrap}
+#dimensions {margin-left:10px;font-variant-numeric:tabular-nums}
+#viewerBar {
+  display:flex;flex-direction:column-reverse;align-items:center;gap:7px;
+  padding:8px 10px;border-top:1px solid var(--line);background:var(--bg);
+  font-variant-numeric:tabular-nums;user-select:none
+}
+.toolRow,.toolSet {display:flex;align-items:center;justify-content:center;gap:5px}
+.toolDivider {height:17px;width:1px;margin:0 9px;background:color-mix(in srgb,var(--text) 16%,transparent)}
+#ratio {min-width:64px;text-align:center;font-weight:600;font-size:15px}
+#region {margin:0 6px}
+#pixels {width:85px;padding:5px 7px;margin-inline:5px;color:var(--text);font-size:14px}
+#editing {padding:0 8px 7px;border-bottom:1px solid var(--line)}
+#editing label {margin-inline:8px}
+#previewDialog [data-tip] {
+  display:grid;place-items:center;position:relative;padding:0;width:38px;height:38px;
+  border:0;border-radius:7px
+}
+#previewDialog [data-tip]:not(.primary) {background:transparent}
+#previewDialog [data-tip] svg {
+  width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.75;
+  stroke-linecap:round;stroke-linejoin:round;pointer-events:none
+}
+#previewDialog header [data-tip] {width:32px;height:32px}
+#previewDialog header [data-tip] svg {width:18px;height:18px}
+#viewerBar button:is([aria-pressed=true],[aria-expanded=true]):not(.primary) {
+  background:color-mix(in srgb,var(--mark) 12%,transparent);color:var(--mark)
+}
+#previewDialog [data-tip]:focus-visible {outline:2px solid var(--mark);outline-offset:1px}
+#viewerInfo,#previewDialog [data-tip]::after {
+  position:absolute;z-index:4;pointer-events:none;border:1px solid #ffffff24;
+  background:#252528f7;color:#f9f9fa;border-radius:6px;padding:5px 9px;
+  box-shadow:0 2px 8px #0003;font-size:12px;font-weight:450;line-height:1.5
+}
+#viewerInfo {top:58px;left:50%;translate:-50% 0;max-width:85%}
+#viewerInfo:empty {display:none}
+#previewDialog [data-tip]::after {
+  content:attr(data-tip);bottom:calc(100% + 8px);left:50%;translate:-50% 0;
+  opacity:0;visibility:hidden;transform:translateY(4px) scale(.97);transform-origin:bottom
+}
+#previewDialog header [data-tip]::after {
+  bottom:auto;top:calc(100% + 8px);right:0;left:auto;translate:none;
+  transform:translateY(-4px) scale(.97);transform-origin:top right;z-index:5
+}
+#previewDialog [data-tip]:focus-visible::after {opacity:1;visibility:visible;transform:none}
+@media (hover:hover) and (pointer:fine) {
+  #previewDialog [data-tip]:enabled:not(.primary):hover {background:color-mix(in srgb,var(--text) 10%,transparent)}
+  #previewDialog [data-tip]:hover::after {opacity:1;visibility:visible;transform:none}
+  #previewDialog:has([data-tip]:hover) [data-tip]:focus-visible:not(:hover)::after {opacity:0;visibility:hidden}
+}
+@media (prefers-reduced-motion:no-preference) {
+  #previewDialog [data-tip]::after {
+    transition:opacity 100ms var(--enter),transform 100ms var(--enter),visibility 100ms
+  }
+  #previewDialog [data-tip] svg {transition:transform 150ms var(--enter)}
+  #previewDialog [data-tip]:enabled:active svg {transform:scale(.86)}
+  #previewDialog #rotate:enabled:active svg {transform:rotate(35deg) scale(.9)}
+  #editing,#viewerInfo {
+    transition:transform 180ms var(--enter),opacity 150ms var(--enter),display 180ms;
+    transition-behavior:allow-discrete
+  }
+  #editing[hidden],#viewerInfo[hidden] {transform:translateY(7px);opacity:0;pointer-events:none}
+  @starting-style {
+    #editing:not([hidden]),#viewerInfo:not([hidden]) {transform:translateY(7px);opacity:0}
+  }
+}
+@media(max-width:730px) {
+  .toolRow,.toolSet {gap:2px}
+  .toolDivider {margin-inline:4px}
+  #previewDialog [data-tip] {width:33px}
+  #region {max-width:86px;white-space:normal}
+}

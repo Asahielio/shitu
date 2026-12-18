@@ -1,0 +1,327 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, writeFile, readFile } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import assert from 'node:assert/strict';
+import { Library } from '../app/library.js';
+
+import { tmpdir } from 'node:os';
+import { crc32, deflateSync } from 'node:zlib';
+
+// Generate four solid quadrants. Clockwise rotation followed by a horizontal
+// mirror transposes the two off-diagonal colors.
+function fixture(w,h) {
+  const chunk=(type,data)=>{
+    const block=Buffer.alloc(data.length+12);
+    block.writeUInt32BE(data.length);
+    block.write(type,4);
+    data.copy(block,8);
+    block.writeUInt32BE(crc32(block.subarray(4,-4)),block.length-4);
+    return block;
+  };
+  const header=Buffer.alloc(13);
+  header.writeUInt32BE(w); header.writeUInt32BE(h,4); header[8]=8;
+  const pixels=Buffer.alloc((w+1)*h);
+  for(let y=0;y<h;y++){
+    const start=y*(w+1)+1;
+    pixels.fill(y<h/2?32:160,start,start+w/2);
+    pixels.fill(y<h/2?96:224,start+w/2,start+w);
+  }
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),
+    chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]);
+}
+
+const [exe, appPath] = process.argv.slice(2);
+const root = await mkdtemp(join(tmpdir(),'shitu-smoke-'));
+const profile = join(root, 'profile');
+const libraryPath = join(root, '设计 参考');
+await mkdir(profile); await mkdir(libraryPath);
+const library = await Library.open(libraryPath, true);
+const src = join(root, '山海 包装.png');
+const tall = join(root,'长图.png');
+await writeFile(src,fixture(8000,4000));
+await writeFile(tall,fixture(4000,16000));
+console.log('临时测试库与截图',root);
+const origin=library.collection('设计收藏'), destination=library.collection('灵感参考');
+const result = await library.import([src], origin, () => {}, () => false);
+assert.equal(result.added, 1);
+library.edit(library.list().map(a => a.id), { note: '蓝色标签', addTags: ['春季'] });
+const stored = library.object(library.list()[0].hash);
+await library.import([tall], null, () => {}, () => false);
+await library.close();
+await writeFile(join(profile, 'last-library.json'), JSON.stringify({path:libraryPath}));
+const port = 0;
+const child = spawn(exe, [...(appPath ? [appPath] : []), '--remote-debugging-port='+port, '--disable-background-networking'], {
+  env: { PATH: process.env.PATH, HOME: root, SHITU_SMOKE_PROFILE: profile, TMPDIR: root },
+  stdio: ['ignore','ignore','pipe'],
+});
+let stderr = '';
+child.stderr.on('data', chunk => { stderr += chunk; });
+let ws;
+try {
+  let info;
+  for (let attempt=0;attempt<90;attempt++) {
+    if (child.exitCode !== null) throw new Error('Application exited: '+stderr);
+    try { const port=Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]); info=(await (await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(x=>x.type==='page'); } catch {}
+    if (info?.url?.endsWith('/index.html')) break;
+    await sleep(250);
+  }
+  if (!info?.webSocketDebuggerUrl) throw new Error('Application debugging endpoint unavailable: '+stderr);
+  ws=new WebSocket(info.webSocketDebuggerUrl);
+  await new Promise((res,rej)=>{ws.addEventListener('open',res,{once:true});ws.addEventListener('error',rej,{once:true});});
+  let counter=0;
+  const current = new Map();
+  ws.addEventListener('message', e => {
+    const r=JSON.parse(e.data);
+    if(current.has(r.id)) {const callback=current.get(r.id);current.delete(r.id);callback(r);}
+  });
+  const send=(method,params={})=>new Promise(res=>{const id=++counter;current.set(id,res);ws.send(JSON.stringify({id,method,params}));});
+  const js=async expression => {
+    const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+    if(r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails));
+    return r.result?.result?.value;
+  };
+  for(let n=0;n<30 && !(await js("Boolean(document.querySelector('.tile'))"));n++) await sleep(100);
+  const until=async expr=>{
+    for(let i=0;i<65;i++){if(await js(expr))return;await sleep(100)}
+    throw Error(expr+' '+await js('document.body.innerText.slice(-500)'))
+  };
+  const click=id=>js("$('"+id+"').click()");
+  const inside="(()=>{const r=$('plane').getBoundingClientRect(),s=$('previewSurface').getBoundingClientRect();return r.width>0&&r.left>=s.left-1&&r.right<=s.right+1&&r.top>=s.top-1&&r.bottom<=s.bottom+1})()";
+  const screenshot=async name=>writeFile(join(root,name+'.png'),Buffer.from((await send('Page.captureScreenshot')).result.data,'base64'));
+  const mouse=(type,x,y,extra={})=>send('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1,...extra});
+  const center=selector=>js("(()=>{const r=document.querySelector("+JSON.stringify(selector)+").getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()");
+  await send('Page.bringToFront');
+  await until('document.hasFocus()');
+  await js(`window.mouseLog=[];
+    for (const type of ['pointerdown','pointermove','pointerup','pointercancel','blur','error']) window.addEventListener(type,e=>mouseLog.push([e.type,e.target?.id,e.target?.className,e.clientX,e.clientY,e.buttons,e.message]),true);`);
+  const target='[data-group="'+destination+'"]', source='[data-group="'+origin+'"]';
+  const group=async (selector,count)=>{
+    await js('document.querySelector('+JSON.stringify(selector)+').click()');
+    await until("rows.length==="+count+" && document.querySelectorAll('.tile').length==="+count);
+    await sleep(280);
+  };
+  async function drag(to,cancel=false,modifiers=0) {
+    const [x,y]=await center('.tile'),[tx,ty]=await center(to);
+    await mouse('mousePressed',x,y,{buttons:1,modifiers});
+    await mouse('mouseMoved',x-20,y,{buttons:1,modifiers});
+    await mouse('mouseMoved',tx,ty,{buttons:1,modifiers});
+    await sleep(180);
+    if (!await js("Boolean($('groupGhost'))")) {
+      await screenshot('dragError');
+      throw Error(JSON.stringify(await js("({busy,trash,focus:document.hasFocus(),events:mouseLog.slice(-9)})")));
+    }
+    if(cancel) await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    else if(await js("Boolean(document.querySelector('.dropTarget'))")) await screenshot('drag');
+    await mouse('mouseReleased',tx,ty,{buttons:0,modifiers});
+    await sleep(330);
+    assert.ok(await js("!$('groupGhost') && !document.querySelector('.dropTarget')"));
+  }
+  await until("document.querySelectorAll('.surface canvas').length===2");
+  assert.ok(await js("$('batch').hidden && $('inspector').hidden"));
+  await until("document.querySelector('.brand img')?.naturalWidth===1254");
+  assert.equal(await js("document.querySelector('.brand img').clientWidth"),26);
+  assert.ok(await js("!document.body.innerText.includes('设计 参考') && !document.body.innerText.includes('就绪')"));
+  assert.equal(await js("$('libraryName').textContent"),"设计 参考");
+  await js("imported({added:2,duplicate:0,trashed:0,failures:[]})");
+  assert.equal(await js("$('status').textContent"),'已导入 2 项');
+  await js("notice('')");
+  await screenshot('workspace');
+  await group(source,1);
+  await drag(source);
+  await drag(target,true);
+  await group(target,0);
+  await group(source,1);
+  await drag(target, false,2);
+  await group(target,1);
+  await group(source,1);
+  await click('undo');await sleep(230);
+  await drag(target);
+  await until("rows.length===0");
+  await group(target,1);
+  await click('undo');await until("rows.length===0");
+  await group(source,1);
+  await group('#all',2);
+  await js("document.querySelector('.tile').click()");
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});
+  assert.equal(await js("selected.size"),2);
+  await drag(target);
+  await group(target,2);
+  await group(source,1);
+  await group('#all',2);
+  console.log('通过：实际指针拖入、跨组移动、保留来源、原组、取消、撤销、多选');
+  await js("document.querySelector('.tile').click()");
+  await until("document.querySelectorAll('.surface canvas').length===2");
+  await js("document.querySelector('summary').click()");
+  await sleep(240);
+  assert.ok(await js("document.body.innerText.includes('设计 参考')"));
+  assert.ok(await js("(()=>{const r=$('backup').getBoundingClientRect();return document.elementFromPoint(r.x+5,r.y+5)===$('backup')})()"));
+  await js("document.querySelector('summary').click()");
+  for(const [trigger,option] of [['.importPair summary','importDir'],['#moreActions summary','sendTrash']]) {
+    await js('document.querySelector('+JSON.stringify(trigger)+').click()');
+    await sleep(260);
+    const [cx,cy]=await center('#'+option);
+    assert.equal(await js('document.elementFromPoint('+cx+','+cy+')?.id'),option);
+    await js('document.querySelector('+JSON.stringify(trigger)+').click()');
+  }
+  await click('preview');
+  await until("$('dimensions').textContent.includes('16000')");
+  await sleep(430);
+  assert.ok(await js(inside));
+  console.log('长图适应',await js("$('ratio').textContent"));
+  await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:500,y:300,deltaX:0,deltaY:-250});
+  await sleep(200);
+  assert.ok(await js("parseFloat($('ratio').textContent)>4"));
+  await click('actual');
+  const before=await js("$('plane').getBoundingClientRect().left");
+  for (const [type,x] of [['mousePressed',450],['mouseMoved',580],['mouseReleased',580]]) await send('Input.dispatchMouseEvent',{type,x,y:250,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1});
+  await sleep(100);
+  assert.ok(Math.abs(await js("$('plane').getBoundingClientRect().left")-before-130)<2);
+  await click('actual');assert.equal(await js("$('ratio').textContent"),'100%');
+  await click('smaller');assert.equal(await js("$('ratio').textContent"),'80%');
+  await click('wide');await click('next');
+  await until("$('dimensions').textContent.includes('8000')");
+  assert.ok(await js(inside));
+  await send('Emulation.setDeviceMetricsOverride',{width:790,height:590,deviceScaleFactor:1,mobile:false});
+  await sleep(230);assert.ok(await js(inside));
+  for (const deviceScaleFactor of [1.25,1.5,2,1]) {
+    await send('Emulation.setDeviceMetricsOverride',{width:790,height:590,deviceScaleFactor,mobile:false});
+    await sleep(120);
+    assert.ok(await js(inside));
+    await click('actual'); await click('fit');
+    assert.ok(await js(inside));
+  }
+  const checkToolbar=async()=>{
+    assert.ok(await js("preview.scrollWidth===preview.clientWidth && preview.scrollHeight===preview.clientHeight"));
+    assert.ok(await js("Array.from(preview.querySelectorAll('button')).filter(b=>b.offsetWidth).every(b=>{const r=b.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b})"));
+  };
+  await checkToolbar();
+  const hoverTips=async selector=>{
+    const ids=await js("Array.from(document.querySelectorAll("+JSON.stringify(selector)+")).filter(b=>b.offsetWidth>0).map(b=>b.id)");
+    for (const id of ids) {
+      const [px,py]=await center('#'+id);
+      await mouse('mouseMoved',px,py,{button:'none',buttons:0});
+      await until("getComputedStyle($('"+id+"'),'::after').opacity==='1'");
+      assert.ok(await js("(()=>{const b=$('"+id+"');return getComputedStyle(b,'::after').content.includes(b.getAttribute('aria-label'))})()"),id);
+    }
+    await mouse('mouseMoved',200,190,{button:'none',buttons:0});
+    await sleep(160);
+    return ids.length;
+  };
+  const baseCount=await hoverTips('#previewDialog button');
+  assert.equal(baseCount,13);
+  await js("$('rotate').focus()");
+  for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  await until("document.activeElement===$('snip') && getComputedStyle($('snip'),'::after').opacity==='1'");
+  const [ex,ey]=await center('#editMode');
+  await mouse('mouseMoved',ex,ey,{button:'none',buttons:0});
+  await until("getComputedStyle($('editMode'),'::after').opacity==='1'");
+  assert.equal(await js("getComputedStyle($('editMode'),'::after').content"),'"编辑"');
+  await sleep(180);
+  await screenshot('toolbar');
+  await mouse('mousePressed',ex,ey);await mouse('mouseReleased',ex,ey);
+  await sleep(260);
+  assert.ok(await js("!$('editing').hidden && $('editMode').dataset.tip==='收起编辑'"));
+  await checkToolbar();
+  await mouse('mouseMoved',200,190,{button:'none',buttons:0});
+  await until("getComputedStyle($('editMode'),'::after').visibility==='hidden'");
+  assert.equal(await hoverTips('#editing button'),4);
+  await click('rotate');await click('mirror');
+  await click('backEdit');await click('forwardEdit');
+  await js("$('pixels').value=500");await click('resizeImage');
+  await sleep(200);
+  assert.ok(await js("$('dimensions').textContent.includes('500 × 1000')"));
+  await screenshot('view019');
+  await click('saveImage');
+  await until("$('viewerInfo').textContent.includes('已存入')");
+  await until("rows.length===3");
+  assert.equal(await js("$('snip').getAttribute('aria-label')"),'裁剪');
+  await click('snip');await sleep(280);
+  await checkToolbar();
+  assert.ok(await js("$('mainTools').hidden && !$('snipping').hidden && $('editing').hidden"));
+  assert.equal(await hoverTips('#snipping button'),4);
+  console.log('通过：21 个图标悬停、键盘聚焦、编辑与裁剪布局');
+  const [x,y]=await js("(()=>{const r=$('plane').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()");
+  for (const [px,py] of [[x+25,y+35],[x-25,y-35]]) {
+    await mouse('mousePressed',px,py);
+    await mouse('mouseReleased',px,py);
+  }
+  assert.equal(await js("$('copyCrop').disabled"),false);
+  const twoPoints=await js("$('region').textContent");
+  await click('cancelCrop');await click('snip');await sleep(260);
+  // Regression: quick drag with a release at a different position and no move.
+  await mouse('mousePressed',x-25,y-35);
+  await mouse('mouseReleased',x+25,y+35);
+  assert.equal(await js("$('copyCrop').disabled"),false);
+  assert.equal(await js("$('region').textContent"),twoPoints);
+  await mouse('mousePressed',x-40,y-50);await mouse('mouseMoved',x+40,y+50,{buttons:1});await mouse('mouseReleased',x+40,y+50);
+  const cropBefore=await js("$('region').textContent");
+  const bounds=()=>js("(()=>{const r=$('cropBox').getBoundingClientRect();return [r.left,r.top,r.width,r.height]})()");
+  const original=await bounds();
+  for (const delta of [10,-10]) {
+    await mouse('mousePressed',x,y);await mouse('mouseMoved',x+delta,y,{buttons:1});
+    await mouse('mouseReleased',x+delta,y);
+    assert.equal(await js("$('region').textContent"),cropBefore);
+    assert.ok(Math.abs((await bounds())[0]-original[0]-(delta>0?10:0))<1);
+  }
+  const [hx,hy]=await center('[data-edge=se]');
+  await mouse('mousePressed',hx,hy);
+  await mouse('mouseMoved',hx+12,hy+12,{buttons:1});
+  await mouse('mouseReleased',hx+12,hy+12);
+  assert.ok((await bounds())[2]>original[2]+10);
+  await screenshot('crop');
+  console.log('选区',await js("$('region').textContent"));
+  assert.equal(await js("$('saveCrop').disabled"),false);
+  if (process.env.SHITU_TEST_CLIPBOARD === '1') {
+    // Opt in only in an isolated session: this replaces the system clipboard.
+    await click('copyCrop');
+    await until("$('viewerInfo').textContent.includes('已复制到剪贴板')");
+    await js(`(()=>{
+      const target=document.createElement('div');
+      target.contentEditable='true'; target.id='pasteTarget';
+      preview.append(target);
+      target.addEventListener('paste',async event=>{
+        event.preventDefault();
+        const image=event.clipboardData.files[0];
+        const bitmap=await createImageBitmap(image);
+        target.dataset.size=bitmap.width+' × '+bitmap.height;
+        bitmap.close();
+      });
+      target.focus();
+    })()`);
+    await send('Input.dispatchKeyEvent',{type:'keyDown',key:'v',code:'KeyV',commands:['Paste']});
+    await until("$('pasteTarget').dataset.size===$('region').textContent");
+    await js("$('pasteTarget').remove()");
+  }
+  await click('saveCrop');await until("rows.length===4");
+  assert.equal(await js("(async()=>{const im=new Image();im.src=media('preview',rows[0].id);await im.decode();return im.naturalWidth+' × '+im.naturalHeight})()"),await js("$('region').textContent"));
+  assert.equal(await js("(async()=>{const im=new Image();im.src=media('preview',rows[1].id);await im.decode();return im.naturalWidth+' × '+im.naturalHeight})()"),"500 × 1000");
+  for (const index of [0,1]) {
+    const samples=await js(`(async()=>{
+      const im=new Image();im.crossOrigin='anonymous';im.src=media('preview',rows[${index}].id);
+      await im.decode();
+      const canvas=document.createElement('canvas');canvas.width=4;canvas.height=4;
+      const ctx=canvas.getContext('2d');ctx.drawImage(im,0,0,4,4);
+      return [[0,0],[3,0],[0,3],[3,3]].map(([x,y])=>ctx.getImageData(x,y,1,1).data[0]);
+    })()`);
+    assert.deepEqual(samples,[32,160,96,224]);
+  }
+  await click('applyCrop');await click('backEdit');await click('closePreview');await sleep(90);
+  assert.equal(await js("getComputedStyle(preview).display"),'grid');
+  await sleep(300);
+  assert.equal(await js("getComputedStyle(preview).display"),'none');
+  assert.ok(await js("!preview.open"));
+  await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  assert.equal(await js('getComputedStyle(preview).transitionDuration'),'0s');
+  assert.equal(await js("getComputedStyle($('snip'),'::after').transitionDuration"),'0s');
+
+  assert.ok((await readFile(stored)).equals(await readFile(src)));
+  await click('close');
+  await until("!state.name && $('empty').querySelectorAll('button').length===2");
+  await sleep(330);
+  assert.ok(await js("!$('libraryName').textContent && !$('query').offsetWidth && $('empty').querySelector('img').naturalWidth===1254"));
+  await screenshot('welcome');
+  console.log('通过：库名按需显示、导入提示、关闭素材库与首屏');
+  console.log('通过：长图、横图、缩放、换图、窄窗口、旋转翻转、撤销重做、等比缩放、保存、框选、裁剪、减少动态效果');
+} catch (error) { console.error(stderr.slice(-550)); throw error; }
+finally { ws?.close(); child.kill('SIGTERM'); }

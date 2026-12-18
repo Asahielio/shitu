@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shitu-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>拾图</title>
+<link rel="stylesheet" href="./style.css">
+<script defer src="./renderer.js"></script>
+<script defer src="./themes.js"></script>
+<link rel="stylesheet" href="./viewer.css">
+<script defer src="./viewer.js"></script>
+<link rel="stylesheet" href="./workbench.css">
+<link rel="stylesheet" href="./toolbar.css">
+</head>
+<body class="noLibrary">
+<header class="top">
+  <div class="brand"><img src="./icon.png" alt=""><strong>拾图</strong></div>
+  <details class="menu"><summary>素材库</summary><div>
+    <span class="libraryName" id="libraryName" hidden></span>
+    <button id="new">新建库</button><button id="open">打开库</button>
+    <hr><button id="backup" data-library>创建备份</button><button id="restore">从备份恢复</button>
+    <button id="close" data-library>关闭库</button>
+  </div></details>
+  <div class="flex"></div>
+  <button id="theme" title="外观配色" aria-label="外观配色"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c3 0 1-3 2-5s7 1 7-5a9 9 0 0 0-9-8ZM7 12h.4M10 8h.4M15 8h.4M17 12h.4"/></svg></button>
+  <button id="inspect" data-library aria-pressed="false" title="素材详情" aria-label="素材详情"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM14 5v14"/></svg></button>
+  <div class="importPair"><button id="import" class="primary" data-library><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导入</button>
+    <details class="menu right"><summary aria-label="更多导入方式"></summary><div><button id="importDir" data-library>导入文件夹</button></div></details>
+  </div>
+</header>
+<div class="workspace">
+  <aside class="sidebar">
+    <nav aria-label="素材库"><button id="all" aria-current="page"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>全部素材</button><button id="trash"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>回收站</button></nav>
+    <div class="sideTitle">分组 <button id="addCollection" data-library aria-label="新建分组">＋</button></div>
+    <nav id="collections" aria-label="分组"></nav>
+    <div class="sideTitle" id="tagTitle">标签</div><nav id="tags" aria-label="标签"></nav>
+  </aside>
+  <main>
+    <div class="heading"><h1 id="title">全部素材</h1><span id="count"></span><div class="flex"></div><button id="removeCollection" title="删除分组" aria-label="删除分组" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></button></div>
+    <div class="filters">
+      <input id="query" placeholder="搜索名称、标签、备注" aria-label="搜索素材" data-library>
+      <select id="type" aria-label="文件类型" data-library><option value="">全部格式</option></select>
+      <input type="date" id="since" aria-label="起始日期" data-library>
+      <label class="density">缩略图 <input id="size" type="range" min="124" max="270" value="175" data-library></label>
+    </div>
+    <div class="viewport" id="viewport" aria-label="素材列表"><div id="empty"></div><div id="grid" role="listbox" aria-label="素材" aria-multiselectable="true"></div></div>
+    <div id="batch" class="batch" hidden>
+      <span id="selection"></span><div class="flex"></div>
+      <button id="preview">预览</button><button id="move">加入分组</button>
+      <button id="recover" hidden>恢复</button><button id="purge" class="danger" hidden>永久删除</button>
+      <details class="menu right up" id="moreActions"><summary aria-label="更多操作" title="更多操作">•••</summary><div>
+        <button id="noteAction">编辑详情</button><button id="export">导出原件</button>
+        <button id="unlink" hidden>移出分组</button><button id="sendTrash">移到回收站</button>
+      </div></details>
+    </div>
+  </main>
+  <aside class="inspector" id="inspector" hidden aria-label="素材详情"><div class="sideTitle">素材详情</div><div id="details"></div></aside>
+</div>
+<footer><span id="status" role="status"></span><div class="flex"></div><button id="issues" hidden></button><button id="failed" hidden>查看失败项</button><button id="cancel" hidden>取消导入</button><button id="undo" data-library><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10h10a6 6 0 0 1 0 12M9 5l-5 5 5 5"/></svg>撤销</button></footer>
+<dialog id="previewDialog" aria-label="素材预览">
+  <header>
+    <span id="previewName"></span><span id="dimensions"></span><div class="flex"></div>
+    <button id="previous" aria-label="上一项" data-tip="上一项  ·  ←"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button id="next" aria-label="下一项" data-tip="下一项  ·  →"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    <button id="closePreview" aria-label="关闭预览" data-tip="关闭预览  ·  Esc" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </header>
+  <div id="previewSurface"></div>
+  <section id="viewerBar" aria-label="看图与编辑" hidden>
+    <div class="toolRow" role="group" aria-label="图片工具">
+      <button id="smaller" aria-label="缩小" data-tip="缩小  ·  −"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6M7 10h6"/></svg></button>
+      <output id="ratio" aria-label="缩放比例"></output>
+      <button id="larger" aria-label="放大" data-tip="放大  ·  +"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6M7 10h6M10 7v6"/></svg></button>
+      <button id="actual" aria-label="原始大小" data-tip="原始大小  ·  1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20v16H2zM5.5 10l2-1.5v7M11.8 10.5h.2m-.2 3h.2M15 10l2-1.5v7"/></svg></button>
+      <button id="fit" aria-label="适应窗口" data-tip="适应窗口  ·  0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M3 16v5h5M16 21h5v-5M7 9h10v6H7z"/></svg></button>
+      <button id="wide" aria-label="适应宽度" data-tip="适应宽度"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5v14m20-14v14M5 12h14M8 9l-3 3 3 3m8-6 3 3-3 3"/></svg></button>
+      <span class="toolDivider"></span>
+      <div class="toolSet" id="mainTools">
+        <button id="rotate" aria-label="顺时针旋转 90°" data-tip="顺时针旋转 90°"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h11v11H3zM9 4h6a5 5 0 0 1 5 5v5m-3-3 3 3 3-3"/></svg></button>
+        <button id="snip" aria-label="裁剪" data-tip="裁剪" aria-controls="snipping"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v15a1 1 0 0 0 1 1h15M2 6h15a1 1 0 0 1 1 1v15"/></svg></button>
+        <button id="editMode" aria-label="编辑" data-tip="编辑" aria-controls="editing" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8"/></svg></button>
+        <span class="toolDivider"></span>
+        <button id="copyImage" aria-label="复制图片" data-tip="复制图片"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h13v13H8zM15 5V3H3v12h2"/></svg></button>
+        <button id="saveImage" aria-label="另存副本" data-tip="另存副本"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></svg></button>
+      </div>
+      <div class="toolSet" id="snipping" role="group" aria-label="裁剪" hidden>
+        <span id="region"></span>
+        <button id="copyCrop" aria-label="复制选区" data-tip="复制选区  ·  Ctrl+C / ⌘C"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h13v13H8zM15 5V3H3v12h2"/></svg></button>
+        <button id="saveCrop" aria-label="另存裁剪副本" data-tip="另存裁剪副本"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></svg></button>
+        <span class="toolDivider"></span>
+        <button id="cancelCrop" aria-label="取消裁剪" data-tip="取消裁剪  ·  Esc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        <button id="applyCrop" aria-label="应用裁剪" data-tip="应用裁剪" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg></button>
+      </div>
+    </div>
+    <div class="toolRow" id="editing" role="group" aria-label="编辑图片" hidden>
+      <button id="backEdit" aria-label="撤销编辑" data-tip="撤销编辑"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h12a6 6 0 0 1 0 12M8 5l-5 5 5 5"/></svg></button>
+      <button id="forwardEdit" aria-label="重做编辑" data-tip="重做编辑"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10H9a6 6 0 0 0 0 12M16 5l5 5-5 5"/></svg></button>
+      <span class="toolDivider"></span>
+      <button id="mirror" aria-label="水平翻转" data-tip="水平翻转"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3m0 4v6m0 4v3M8 5v14H2zM16 5v14h6z"/></svg></button>
+      <label>宽 <input id="pixels" type="number" min="1" max="32767" step="1"> 像素</label>
+      <button id="resizeImage" aria-label="按宽度等比调整" data-tip="按宽度等比调整  ·  Enter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5M4 20l6-6m4-4 6-6"/></svg></button>
+    </div>
+    <div role="status" id="viewerInfo"></div>
+  </section>
+</dialog>
+<dialog id="formDialog"><form method="dialog"><h2 id="formTitle"></h2><div id="fields"></div><div class="dialogActions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">确定</button></div></form></dialog>
+<dialog id="failureDialog"><form method="dialog"><h2>导入失败</h2><ul id="failureList"></ul><div class="dialogActions"><button value="close" autofocus>关闭</button><button class="primary" value="retry">重试所选</button></div></form></dialog>
+<dialog id="issuesDialog" aria-label="待修复素材"><h2>待修复素材</h2><ul id="issuesList"></ul><form method="dialog"><button autofocus>关闭</button></form></dialog>
+<dialog id="purgeDialog" aria-labelledby="purgeTitle" aria-describedby="purgeDescription">
+  <form method="dialog">
+    <h2 id="purgeTitle">永久删除素材</h2>
+    <p id="purgeDescription"></p>
+    <div class="dialogActions"><button value="cancel" autofocus>取消</button><button class="danger" value="confirm">永久删除</button></div>
+  </form>
+</dialog>
+<dialog id="themeDialog" aria-labelledby="themeTitle">
+  <form id="customTheme">
+    <h2 id="themeTitle">外观配色</h2>
+    <div id="themePresets" class="themePresets" role="group" aria-label="预设配色"></div>
+    <fieldset class="themeCustom">
+      <legend>自定义配色</legend>
+      <div class="themeField"><label for="themeHex1">主色</label><div class="themeInputs"><input type="color" aria-label="选择主色"><input id="themeHex1" type="text" maxlength="7" spellcheck="false" autocomplete="off" required></div></div>
+      <div class="themeField"><label for="themeHex2">辅助色</label><div class="themeInputs"><input type="color" aria-label="选择辅助色"><input id="themeHex2" type="text" maxlength="7" spellcheck="false" autocomplete="off" required></div></div>
+      <div class="themeField"><label for="themeHex3">深色</label><div class="themeInputs"><input type="color" aria-label="选择深色"><input id="themeHex3" type="text" maxlength="7" spellcheck="false" autocomplete="off" required></div></div>
+    </fieldset>
+    <p id="themeError" role="status"></p>
+    <div class="dialogActions"><button type="button" id="themeReset" aria-pressed="false">恢复默认配色</button><div class="flex"></div><button type="button" id="themeCancel" autofocus>取消</button><button type="submit" id="themeSave" class="primary">保存配色</button></div>
+  </form>
+</dialog>
+</body></html>

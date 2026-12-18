@@ -1,0 +1,65 @@
+{
+  "name": "shitu-desktop",
+  "version": "0.1.10",
+  "description": "本地素材管理工具",
+  "author": "拾图开发团队",
+  "private": true,
+  "type": "module",
+  "main": "app/main.js",
+  "engines": {
+    "node": "^24.22.1"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "start": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac dmg --arm64 --publish never --config.productName=Shitu"
+  },
+  "devDependencies": {
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "app.shitu.desktop",
+    "productName": "拾图",
+    "electronVersion": "45.6.0",
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "app/**/*",
+      "package.json"
+    ],
+    "artifactName": "Shitu-${version}-${os}-${arch}.${ext}",
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "packElevateHelper": false,
+      "deleteAppDataOnUninstall": false,
+      "language": "2052",
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "multiLanguageInstaller": true,
+      "shortcutName": "拾图",
+      "uninstallDisplayName": "拾图 ${version}"
+    },
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "hardenedRuntime": true,
+      "icon": "app/icon.png",
+      "extendInfo": {
+        "CFBundleName": "Shitu",
+        "CFBundleDisplayName": "拾图",
+        "CFBundleDevelopmentRegion": "zh_CN"
+      }
+    },
+    "win": {
+      "icon": "app/icon.png"
+    },
+    "executableName": "Shitu"
+  }
+}
