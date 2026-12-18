@@ -137,9 +137,9 @@ async function refresh() {
     dragKey = dragPending = dragToken = '';
   }
   state = snapshot;
-  $('warning').hidden = !state.protectionError && !state.discoveryError;
-  $('warning').textContent = state.protectionError ? '备份异常' : '自动查找异常';
-  $('warning').title = state.protectionError || state.discoveryError || '';
+  $('warning').hidden = !state.externalError && !state.protectionError && !state.discoveryError;
+  $('warning').textContent = state.externalError ? '异盘备份异常' : state.protectionError ? '备份异常' : '自动查找异常';
+  $('warning').title = state.externalError || state.protectionError || state.discoveryError || '';
   $('undo').title = '撤销整理 · 可撤销 ' + (state.undoCount || 0) + ' 步';
   if (collection && !state.collections?.some(group => group.id === collection)) collection = '';
   const side = $('collections').parentElement!;
@@ -523,7 +523,23 @@ click('findLibraries', async () => {
 });
 click('close', async () => { await api.closeLibrary(); await refresh(); notice(''); });
 const pointTime = (id: string) => new Date(Number(id.slice(0,13))).toLocaleString('zh-CN',{hour12:false});
-click('warning', () => $('protection').click());
+click('warning', () => $(state.externalError?'autoBackup':'protection').click());
+click('autoBackup',async()=>{
+  const select=document.createElement('select');
+  select.name='mode';
+  if(state.external)select.add(new Option('立即校验并重试','retry'));
+  select.add(new Option(state.external?'更换位置并立即备份':'选择位置并立即备份','choose'));
+  if(state.external)select.add(new Option('停止异盘备份，保留已存文件','stop'));
+  const choice=await ask('自动备份位置',[
+    node('p',state.external || '未设置额外备份。建议选择另一块硬盘。'),
+    node('p',state.externalError || (state.externalPoint?'最近备份　'+pointTime(state.externalPoint):'首次备份会复制全部原件，请预留空间。')),
+    node('p','保留最近 20 个版本。更换或停用不会删除旧副本，也不会关闭库内恢复点。'),select]);
+  if(!choice)return;
+  notice('正在处理备份…');
+  const changed=await api.setBackup(choice.mode);
+  await refresh();
+  notice(!changed?'已取消':state.externalError || (state.external?'自动备份已完成':'已停止异盘备份'));
+});
 click('protection', async () => {
   const fields = [
     node('p','素材库位置　' + state.root),
@@ -536,16 +552,43 @@ click('protection', async () => {
   notice('正在校验素材库和恢复副本…');
   const {checked,bad} = await api.audit();
   await refresh();
-  notice(`已检查 ${checked} 项，${bad} 项原件异常。` + (state.protectionError ? '备份异常，请检查' : '恢复副本已校验'));
+  notice(`已检查 ${checked} 项，${bad} 项原件异常。` + ((state.protectionError || state.externalError) ? '备份异常，请检查' : '恢复副本已校验'));
 });
-click('history', async () => {
-  const points = await api.history();
+click('history',async()=>restorePoints(await api.history()));
+click('externalHistory',async()=>restorePoints(await api.externalHistory()));
+async function restorePoints(points:string[]){
   if (!points) return;
+  if(!points.length)return notice('没有可恢复的版本，请选择自动备份目录');
   const select = document.createElement('select');
   select.name = 'point';
   for (const [i,id] of points.entries()) select.add(new Option(pointTime(id) + (i === 0 ? ' · 最新' : ' · 第 ' + (i+1) + ' 个'),id));
   const choice = await ask('恢复历史版本',[select,node('p','选择时间，再选择空目录。恢复后会打开新库，原库保持不变。')]);
   if (choice && await api.restorePoint(choice.point)) { await refresh(); notice('已打开恢复后的新库'); }
+}
+click('stopScan',()=>api.cancelScan());
+click('scan',async()=>{
+  if(!$('stopScan').hidden)return;
+  const epoch=state.epoch;
+  $('stopScan').hidden=false;
+  notice('正在扫描本地硬盘…');
+  let result;
+  try { result=await api.scan(); } finally { $('stopScan').hidden=true; }
+  if(!result)return notice('已停止扫描');
+  if(epoch!==state.epoch || document.querySelector('dialog[open]'))return notice('已结束扫描，可从素材库菜单再次扫描');
+  const {items,inaccessible}=result;
+  const detail=inaccessible?'已跳过 '+inaccessible+' 个无法读取的位置。':'';
+  if(!items.length)return notice('未找到带标记的图库。'+detail+'可用「打开库」手动选择。');
+  notice('');
+  const select=document.createElement('select');select.name='index';
+  items.forEach((item,i)=>select.add(new Option((item.backup?'备份 · ':'图库 · ')+item.root,String(i))));
+  const path=node('p',items[0].root);
+  select.onchange=()=>{path.textContent=items[select.selectedIndex].root;};
+  const choice=await ask('找到 '+items.length+' 个图库或备份',[select,path,node('p',detail+'请核对路径。图库会重新登记，备份会恢复到新的空目录。')]);
+  if(!choice)return;
+  const i=Number(choice.index);
+  const selected=await api.selectScan(i,items[i].root);
+  if(Array.isArray(selected))await restorePoints(selected);
+  else if(selected)await refresh();
 });
 click('restore', async () => { if (await api.restore()) { await refresh(); notice('素材库已恢复'); } });
 click('backup', async () => { notice('正在备份…'); if (await api.backup()) notice('备份完成', true); else notice('备份已取消', true); });
@@ -691,4 +734,5 @@ click('issues', () => {
   dialog.showModal();
 });
 api.onProgress(progress => notice(`正在导入 ${progress.name}`));
-void action(refresh)();
+api.protectionChange(action(refresh));
+void action(async()=>{await refresh();if(state.autoScan && !state.name)$('scan').click();})();

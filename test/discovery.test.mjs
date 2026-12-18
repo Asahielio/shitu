@@ -50,3 +50,92 @@ test('offline records survive and corrupt registration cannot remove other libra
   await writeFile(join(index,record),'{');
   assert.equal((await find()).preferred.root,second);
 });
+
+test('index-free volume scan discovers live libraries and backup sets without traversing links',async t=>{
+  const {home,create}=await fixture(t);
+  const {scanLibraries}=await import('../app/discovery.js');
+  const root=await create('旅行');
+  await remember(home,root);
+  const live=await Library.open(root);
+  const target=await live.configureExternal(home);
+  await live.backup(home);
+  await live.close();
+  await rm(join(home,'.shitu-libraries'),{recursive:true});
+  const {found}=await scanLibraries([home]);
+  assert.deepEqual(found.map(f=>f.root).sort(),[root,target.root].sort());
+  assert.equal(found.find(f=>f.backup).id,target.token);
+  assert.equal((await scanLibraries([home],()=>true)).found.length,0);
+});
+
+test('external backup survives offline drive, replacement volume, retry and complete source loss',async t=>{
+  const {home,create}=await fixture(t);
+  const root=await create('资料');
+  const lib=await Library.open(root);
+  const file=join(home,'素材.png');
+  await writeFile(file,'initial');
+  await lib.import([file],null,()=>{},()=>false);
+  await assert.rejects(lib.configureExternal(root));
+  const target=await lib.configureExternal(home);
+  lib.external=target;
+  await lib.syncExternal(true);
+  assert.equal(lib.externalError,'');
+  const first=lib.externalPoint;
+  await rename(target.root,target.root+'-offline');
+  await writeFile(file,'new');
+  await lib.import([file],null,()=>{},()=>false);
+  assert.ok(lib.externalError);
+  assert.equal(lib.protectionError,'');
+  await mkdir(target.root);
+  await writeFile(join(target.root,'.shitu-target'),'wrong');
+  await lib.syncExternal();
+  assert.ok(lib.externalError);
+  assert.deepEqual(await readdir(target.root),['.shitu-target']);
+  await rename(target.root,target.root+'-wrong');
+  await rename(target.root+'-offline',target.root);
+  await lib.syncExternal();
+  assert.equal(lib.externalError,'');
+  assert.notEqual(lib.externalPoint,first);
+  const point=lib.externalPoint;
+  await lib.close();
+  await rm(root,{recursive:true});
+  await rm(file);
+  const dest=join(home,'恢复');await mkdir(dest);
+  const restored=await Library.open(await Library.restore(join(target.root,'.shitu-history',point),dest));
+  try {
+    assert.deepEqual(await restored.audit(),{checked:2,bad:0});
+  } finally {await restored.close();}
+});
+
+test('Windows hosted runner: enumerate local disks and recover on a second drive', {
+  skip:process.platform!=='win32'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'
+},async t=>{
+  const {localRoots,scanLibraries}=await import('../app/discovery.js');
+  const {home,create}=await fixture(t);
+  const roots=await localRoots(home);
+  const {parse}=await import('node:path');
+  const disk=parse(home).root.toLowerCase();
+  assert.ok(roots.some(r=>r.toLowerCase()===disk));
+  const candidate=[process.env.LOCALAPPDATA,process.env.RUNNER_TEMP,process.cwd()]
+    .find(r=>r && parse(r).root.toLowerCase()!==disk);
+  if(!candidate)return t.skip('Single writable volume');
+  const other=await realpath(await mkdtemp(join(candidate,'shitu-test-')));
+  t.after(()=>rm(other,{recursive:true,force:true,maxRetries:3}));
+  const root=await create('跨盘');
+  const lib=await Library.open(root);
+  try {
+    const parent=join(other,'备份');
+    await mkdir(parent);
+    lib.external=await lib.configureExternal(parent);
+    const file=join(home,'原图.png');
+    await writeFile(file,'cross-volume');
+    await lib.import([file],null,()=>{},()=>false);
+    assert.equal(lib.externalError,'');
+    const {found}=await scanLibraries([other]);
+    assert.equal(found[0].root,lib.external.root);
+    const dest=join(home,'还原');await mkdir(dest);
+    const source=join(found[0].root,'.shitu-history',lib.externalPoint);
+    const copy=await Library.open(await Library.restore(source,dest));
+    try {assert.deepEqual(await copy.audit(),{checked:1,bad:0});}finally{await copy.close();}
+    console.log('Verified backup volumes',disk,parse(other).root);
+  }finally{await lib.close();}
+});

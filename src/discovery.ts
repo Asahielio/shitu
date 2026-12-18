@@ -105,3 +105,59 @@ export async function discover(home: string, pictures: string, search = false) {
 export async function matches(root:string, id:string) {
   return token.test(id) && await readId(root).catch(()=>null) === id;
 }
+
+// Only enumerate mounted local volumes. Never traverse network shares or directory links.
+export async function localRoots(home:string) {
+  if (process.platform==='win32') {
+    const shell=join(process.env.SystemRoot || 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+    const {stdout}=await promisify(execFile)(shell,['-NoProfile','-NonInteractive','-Command',
+      '[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in @("Fixed","Removable") -and $_.IsReady } | ForEach-Object { $_.Name }'],
+      {windowsHide:true,timeout:15000});
+    const drives=stdout.split(/\s+/).filter(path=>/^[A-Z]:\\$/i.test(path));
+    if(!drives.length) throw new Error('未能读取本机磁盘，请手动打开图库');
+    return drives;
+  }
+  const roots=[home];
+  if (process.platform==='darwin') {
+    const {stdout}=await promisify(execFile)('/sbin/mount',[],{timeout:6000});
+    for(const line of stdout.split('\n')){
+      const match=line.match(/^\/dev\/disk\S+ on (\/Volumes\/[^/]+) \(/);
+      if(match && line.includes('local')) roots.push(match[1]);
+    }
+    roots.push('/Users/Shared');
+  }
+  return roots;
+}
+
+export async function scanLibraries(roots:string[],cancel=()=>false) {
+  const found:Array<{root:string,id:string,backup:boolean}>=[];
+  const queue=[...roots];
+  const skip=/^(windows|program files( \(x86\))?|programdata|system volume information|appdata|library|node_modules|recovery|\$recycle.bin|.*\.app)$/i;
+  let inaccessible=0;
+  async function visit(path:string) {
+    try {
+      if (!(await lstat(path)).isDirectory()) return;
+      const entries=await readdir(path,{withFileTypes:true});
+      const names=new Set(entries.map(e=>e.name));
+      if(names.has('shitu-backup.json') || names.has('.shitu-target')) {
+        if(names.has('.shitu-target') && names.has(marker)){
+          const id=await readFile(join(path,'.shitu-target'),'utf8');
+          if(token.test(id)) found.push({root:path,id,backup:true});
+        }
+        return;
+      }
+      if(names.has('library.sqlite') && names.has('objects') && names.has(marker)) {
+        const id=await readId(path);
+        if(id && (await lstat(join(path,'library.sqlite'))).isFile() &&
+           (await lstat(join(path,'objects'))).isDirectory()) found.push({root:path,id,backup:false});
+        return;
+      }
+      for(const e of entries) if(e.isDirectory() && !e.name.startsWith('.') && !skip.test(e.name))
+        queue.push(join(path,e.name));
+    } catch {inaccessible++;}
+  }
+  while(queue.length && !cancel()){
+    await Promise.all(queue.splice(-8).map(visit));
+  }
+  return {found,inaccessible};
+}

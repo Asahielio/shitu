@@ -4,25 +4,27 @@
 <h1 align="center">拾图 · Shitu</h1>
 <p align="center">把散落在电脑里的参考图收进一个库。按标签找图，拖动分组，裁好直接复制。</p>
 <p align="center">
-  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.12/Shitu-0.1.12-win-x64.exe"><b>下载 Windows 版</b></a>　·　
-  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.12/Shitu-0.1.12-mac-arm64.dmg"><b>下载 Mac 版</b></a>　·　
+  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.13/Shitu-0.1.13-win-x64.exe"><b>下载 Windows 版</b></a>　·　
+  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.13/Shitu-0.1.13-mac-arm64.dmg"><b>下载 Mac 版</b></a>　·　
   <a href="docs/guide.md">使用说明</a>
 </p>
 
 ## 下载与安装
 
-**v0.1.12 试用版** · 简体中文 · 无需注册 · 可离线使用
+**v0.1.13 试用版** · 简体中文 · 无需注册 · 可离线使用
 
 | 电脑 | 安装包 | 下载后怎么做 |
 | --- | --- | --- |
-| Windows 64 位，Intel 或 AMD 处理器 | [EXE](https://github.com/Asahielio/shitu/releases/download/v0.1.12/Shitu-0.1.12-win-x64.exe) | 运行安装包，在开始菜单打开「拾图」 |
-| Mac，Apple 芯片（M 系列） | [DMG](https://github.com/Asahielio/shitu/releases/download/v0.1.12/Shitu-0.1.12-mac-arm64.dmg) | 打开磁盘映像，将 Shitu 拖到「应用程序」再打开 |
+| Windows 64 位，Intel 或 AMD 处理器 | [EXE](https://github.com/Asahielio/shitu/releases/download/v0.1.13/Shitu-0.1.13-win-x64.exe) | 运行安装包，在开始菜单打开「拾图」 |
+| Mac，Apple 芯片（M 系列） | [DMG](https://github.com/Asahielio/shitu/releases/download/v0.1.13/Shitu-0.1.13-mac-arm64.dmg) | 打开磁盘映像，将 Shitu 拖到「应用程序」再打开 |
 
 只需下载对应系统的一个安装包。发布页的 **Source code** 是开发用源码。暂未提供 Intel Mac、Linux 或手机安装包。
 
-> 当前安装包未签名，Mac 版未公证，系统可能拦截。请从[项目发布页](https://github.com/Asahielio/shitu/releases/tag/v0.1.12)下载并[核对文件](docs/guide.md#verify)。建议先用几张副本试用。可在[自动测试记录](https://github.com/Asahielio/shitu/actions)查看安装、升级、恢复和桌面测试结果。
+> 当前安装包未签名，Mac 版未公证，系统可能拦截。请从[项目发布页](https://github.com/Asahielio/shitu/releases/tag/v0.1.13)下载并[核对文件](docs/guide.md#verify)。建议先用几张副本试用。可在[自动测试记录](https://github.com/Asahielio/shitu/actions)查看安装、升级、恢复和桌面测试结果。
 
 ## 先保护好图片
+
+把另一块硬盘接上，在「素材库 → 自动备份位置」选择目录。重装系统丢失索引时会自动扫描，也能点「扫描本地硬盘」找回图库或备份。
 
 图库请放在安装目录外。重装后用同一系统账户启动，拾图会自动找回上次登记的图库。多个库可在「素材库 → 查找本机图库」中切换。点击「素材库 → 位置与安全检查」查看路径、恢复点并校验原件。可连续撤销 20 次整理，也可把历史版本恢复到新目录。**同盘副本无法防止硬盘故障，升级前请在另一块盘创建备份。** [查看恢复步骤与自定义安装位置](docs/safety.md)
 

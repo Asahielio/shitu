@@ -25,3 +25,5 @@ Apple 芯片 Mac 打开 mac-arm64.dmg，把 Shitu 拖到「应用程序」。
 项目主页  https://github.com/Asahielio/shitu
 使用说明  https://github.com/Asahielio/shitu/blob/main/docs/guide.md
 反馈问题  https://github.com/Asahielio/shitu/issues
+
+在「素材库 → 自动备份位置」选择另一块盘。丢失索引后用「扫描本地硬盘」找回图库或异盘备份。

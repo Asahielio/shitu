@@ -75,6 +75,18 @@ async function launch(mode) {
       if(await evaluate("typeof state!=='undefined' && state.epoch!==undefined && (!state.name || !!document.querySelector('.tile .surface img,.tile .surface canvas'))")) break;
       await sleep(150);
     }
+    if(mode==='scan'){
+      for(let i=0;i<100;i++){
+        if(await evaluate("document.getElementById('formDialog').open"))break;
+        await sleep(120);
+      }
+      assert.ok(await evaluate("$('fields').textContent.includes('收藏') && $('formTitle').textContent.includes('找到')"));
+      await evaluate("document.querySelector('#formDialog button.primary').click(); true");
+      for(let i=0;i<100;i++){
+        if(await evaluate("state.name==='收藏' && !!document.querySelector('.tile .surface img,.tile .surface canvas')"))break;
+        await sleep(120);
+      }
+    }
     if(mode==='closed') {
       assert.ok(await evaluate("!state.name && document.body.classList.contains('noLibrary')"));
       assert.equal(await evaluate("api.findLibraries().then(p=>p.length)"),1);
@@ -104,5 +116,9 @@ if (!stage || stage==='after') {
   await check();
   await launch('after');
   await launch('closed');
+  await rename(profile,join(root,'removed-second'));
+  await rename(join(root,'.shitu-libraries'),join(root,'.removed-index'));
+  await mkdir(profile);
+  await launch('scan');
 }
 if(!stage) await rm(root,{recursive:true,force:true,maxRetries:3});

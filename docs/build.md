@@ -1,6 +1,6 @@
 # 从源码运行拾图
 
-普通用户请直接[下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.12)。以下步骤面向开发者。
+普通用户请直接[下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.13)。以下步骤面向开发者。
 
 ## 环境与测试
 

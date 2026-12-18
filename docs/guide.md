@@ -1,6 +1,6 @@
 # 拾图使用说明
 
-[返回主页](../README.md) · [下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.12)
+[返回主页](../README.md) · [下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.13)
 
 ## 安装或升级
 
@@ -59,6 +59,8 @@
 
 ## 导出、备份和换电脑
 
+把另一块硬盘接上，在「素材库 → 自动备份位置」选择目录。重装系统丢失索引时会自动扫描，也能点「扫描本地硬盘」找回图库或备份。 [恢复步骤](safety.md)
+
 只需带走几张图时，选中后点「••• → 导出原件」。也可以按住 Alt 或 Option 拖出，首次准备好后按提示再拖一次。部分软件粘贴时会缩小图片，需要精确像素时请直接导出 PNG。
 
 要迁移整个库，在「素材库 → 创建备份」选择库外的位置。把生成的完整备份文件夹复制到新电脑。打开「素材库 → 从备份恢复」，先选备份文件夹，再选一个空文件夹。核对图片、分组和标签后再处理旧库。配色保存在本机，需单独设置。
@@ -74,16 +76,16 @@
 <a id="verify"></a>
 ## 核对下载文件（可选）
 
-从同一版本发布页下载 [SHA256SUMS.txt](https://github.com/Asahielio/shitu/releases/download/v0.1.12/SHA256SUMS.txt)，放在安装包旁。在下载目录打开终端，按系统执行下列命令，将输出的哈希值与文件中对应行逐位比较，字母大小写可忽略。若不同，请勿运行。
+从同一版本发布页下载 [SHA256SUMS.txt](https://github.com/Asahielio/shitu/releases/download/v0.1.13/SHA256SUMS.txt)，放在安装包旁。在下载目录打开终端，按系统执行下列命令，将输出的哈希值与文件中对应行逐位比较，字母大小写可忽略。若不同，请勿运行。
 
 Windows PowerShell
 
 ```powershell
-Get-FileHash .\Shitu-0.1.12-win-x64.exe -Algorithm SHA256
+Get-FileHash .\Shitu-0.1.13-win-x64.exe -Algorithm SHA256
 ```
 
 macOS 终端
 
 ```sh
-shasum -a 256 Shitu-0.1.12-mac-arm64.dmg
+shasum -a 256 Shitu-0.1.13-mac-arm64.dmg
 ```

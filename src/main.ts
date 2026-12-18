@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, realpath, readFile, readdir, rm, stat, writeFile } from
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Library, message, within } from './library.js';
-import { atomicRecord, discover, matches, remember } from './discovery.js';
+import { atomicRecord, discover, localRoots, scanLibraries, matches, remember } from './discovery.js';
 import { randomUUID } from 'node:crypto';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'shitu-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
@@ -22,6 +22,10 @@ let pendingDrag: { token: string, id: string, paths: string[] } | undefined;
 let retryBatch: { id: string, epoch: number, collection: string | null, paths: string[] } | undefined;
 let startupError = '';
 let discoveryError = '';
+let autoScan = false;
+let scanSerial = 0;
+let configFile = '';
+let scanned: Array<{root:string,id:string,backup:boolean}> = [];
 let candidates: Array<{root:string,id:string}> = [];
 const home = () => process.env.SHITU_SMOKE_PROFILE ? dirname(app.getPath('userData')) : app.getPath('home');
 const pictures = () => process.env.SHITU_SMOKE_PROFILE ? join(home(),'Pictures') : app.getPath('pictures');
@@ -98,6 +102,16 @@ async function setLibrary(path: string, create = false, interactive = false) {
   let id;
   try { id = await remember(home(),next.root); }
   catch { discoveryError = '重装自动查找登记未完成，请记下库位置并检查权限'; }
+  configFile = id ? join(app.getPath('userData'),'backup-'+id+'.json') : '';
+  if(configFile) {
+    try {
+      const config=JSON.parse(await readFile(configFile,'utf8'));
+      if(config.source===next.root && config.target) {
+        next.external=config.target;
+        await next.syncExternal(true);
+      }
+    } catch(e) { if(e.code!=='ENOENT') discoveryError='备份设置无法读取，请重新选择备份位置'; }
+  }
   try { await atomicRecord(lastFile(),{path:next.root,id}); }
   catch { startupError = '无法记住库位置，下次请手动打开素材库'; }
   return true;
@@ -254,7 +268,8 @@ app.whenReady().then(async () => {
       return result.added ? '已存入「全部素材」' : '库中已有相同图片';
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, true);
-  handler('state', () => ({ startupError, discoveryError, root:library?.root, protectionError:library?.protectionError,
+  handler('state', () => ({ startupError, discoveryError, autoScan, external:library?.external?.root,
+    externalError:library?.externalError,externalPoint:library?.externalPoint, root:library?.root, protectionError:library?.protectionError,
     lastPoint:library?.lastPoint, undoCount:library?.undoStack.length, issues: library?.issues().map(({ id, name, error }) => ({ id, name, error })) ?? [], name: library?.root.split(/[\\/]/).pop(), epoch: mediaEpoch, importing, ...library?.navigation() }));
   handler('choose-library', async (create) => {
     const [path] = await pick(['openDirectory', 'createDirectory'], create ? '选择空文件夹新建库' : '打开素材库');
@@ -332,6 +347,65 @@ app.whenReady().then(async () => {
   handler('audit', () => current().audit(), true);
   handler('recover-original', async id => { await current().recoverOriginal(id); }, true);
   let historyRoot = '';
+  handler('set-backup',async mode=>{
+    const lib=current();
+    if(!configFile) throw new Error('请修复图库登记后再设置自动备份');
+    if(mode==='retry'){await lib.syncExternal(true);return true;}
+    const prior=lib.external;
+    let target;
+    if(mode==='choose'){
+      const [parent]=await pick(['openDirectory','createDirectory'],'选择自动备份位置，建议使用另一块硬盘');
+      if(!parent)return false;
+      const result=await lib.configureExternal(await safePath(parent));
+      target={root:result.root,token:result.token};
+      await atomicRecord(configFile,{source:lib.root,target});
+      lib.externalPoint=result.point;
+    } else if(mode==='stop' && prior){
+      await atomicRecord(configFile,{source:lib.root});
+      lib.externalPoint='';
+    } else throw new Error('无效设置');
+    lib.external=target;
+    lib.externalChanges=Number(lib.db.prepare('SELECT total_changes() n').get().n);
+    lib.externalError='';
+    return true;
+  },true);
+  setInterval(()=>{
+    if (!library?.external || quitting) return;
+    void enqueue(async()=>{
+      const lib=library;
+      if(!lib?.external)return;
+      const old=lib.externalError;
+      await lib.syncExternal();
+      if(old!==lib.externalError && win && !win.isDestroyed())win.webContents.send('protection-change');
+    });
+  },60000).unref();
+  handler('cancel-scan',()=>{scanSerial++;});
+  handler('scan',async()=>{
+    autoScan=false;
+    const serial=++scanSerial;
+    const roots=process.env.SHITU_SMOKE_PROFILE?[home()]:await localRoots(home());
+    const result=await scanLibraries(roots,()=>serial!==scanSerial || quitting);
+    if(serial!==scanSerial)return null;
+    scanned=result.found;
+    return {items:scanned.map(({root,backup})=>({root,backup})),inaccessible:result.inaccessible};
+  });
+  handler('select-scan',async(index,path)=>{
+    const item=scanned[index];
+    if(!item || path!==item.root)throw new Error('请重新扫描');
+    if(item.backup){
+      if(await readFile(join(path,'.shitu-target'),'utf8')!==item.id)throw new Error('备份目录已变更');
+      historyRoot=path;
+      return Library.points(path);
+    }
+    if(!await matches(path,item.id))throw new Error('图库位置已改变，请重新扫描');
+    return setLibrary(path,false,true);
+  },true);
+  handler('external-history',async()=>{
+    const [path]=await pick(['openDirectory'],'选择拾图自动备份文件夹');
+    if(!path)return null;
+    historyRoot=path;
+    return Library.points(path);
+  },true);
   handler('history', async () => {
     historyRoot = library?.root || (await pick(['openDirectory'], '选择原素材库文件夹，即使库已损坏也可选择'))[0];
     if (!historyRoot) return null;
@@ -372,6 +446,7 @@ app.whenReady().then(async () => {
       if (usable) await setLibrary(saved.path);
       else {
         const {preferred,known} = await findLibraries();
+        autoScan=!known;
         if (preferred && (!saved?.id || saved.id === preferred.id)) {
           await setLibrary(preferred.root);
           startupError = '已自动找回上次使用的素材库';

@@ -19,7 +19,9 @@
   <details class="menu"><summary>素材库</summary><div>
     <span class="libraryName" id="libraryName" hidden></span>
     <button id="new">新建库</button><button id="open">打开库</button><button id="findLibraries">查找本机图库</button>
-    <hr><button id="protection" data-library>位置与安全检查</button><button id="history">恢复历史版本</button>
+    <button id="scan">扫描本地硬盘</button>
+    <hr><button id="autoBackup" data-library>自动备份位置</button><button id="externalHistory">恢复异盘备份</button>
+    <button id="protection"  data-library>位置与安全检查</button><button id="history">恢复历史版本</button>
     <button id="backup" data-library>创建备份</button><button id="restore">从备份恢复</button>
     <button id="close" data-library>关闭库</button>
   </div></details>
@@ -58,7 +60,7 @@
   </main>
   <aside class="inspector" id="inspector" hidden aria-label="素材详情"><div class="sideTitle">素材详情</div><div id="details"></div></aside>
 </div>
-<footer><span id="status" role="status"></span><div class="flex"></div><button id="warning" hidden>备份异常</button><button id="issues" hidden></button><button id="failed" hidden>查看失败项</button><button id="cancel" hidden>取消导入</button><button id="undo" data-library><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10h10a6 6 0 0 1 0 12M9 5l-5 5 5 5"/></svg>撤销</button></footer>
+<footer><span id="status" role="status"></span><div class="flex"></div><button id="stopScan" hidden>停止扫描</button><button id="warning" hidden>备份异常</button><button id="issues" hidden></button><button id="failed" hidden>查看失败项</button><button id="cancel" hidden>取消导入</button><button id="undo" data-library><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10h10a6 6 0 0 1 0 12M9 5l-5 5 5 5"/></svg>撤销</button></footer>
 <dialog id="previewDialog" aria-label="素材预览">
   <header>
     <span id="previewName"></span><span id="dimensions"></span><div class="flex"></div>

@@ -171,6 +171,10 @@ export class Library {
     if (this.undoStack.length > 20) this.undoStack.shift();
   }
   identity = '';
+  external?: {root:string,token:string};
+  externalError = '';
+  externalPoint = '';
+  externalChanges = -1;
   protectionError = '';
   lastPoint = '';
   savedChanges = -1;
@@ -499,6 +503,7 @@ export class Library {
     if (targets.some(row => row.trashed !== 1)) throw new Error('只能永久删除回收站里的素材');
     if (targets.length) {
       await this.protect(true);
+      if (this.externalError) throw new Error('异盘备份失败，已停止删除。' + this.externalError);
       if (this.protectionError) throw new Error('未能验证删除前的恢复点，已停止删除。' + this.protectionError);
     }
     transaction(this.db, () => {
@@ -575,14 +580,14 @@ export class Library {
       .map(entry => entry.name).sort().reverse();
   }
 
-  historyObject(hash: string) {
+  historyObject(hash: string, root = this.root) {
     if (!hashPattern.test(hash)) throw new Error('原件校验值无效');
-    return join(this.root, historyName, 'objects', hash.slice(0, 2), hash);
+    return join(root, historyName, 'objects', hash.slice(0, 2), hash);
   }
 
-  async saveObject(hash: string, bytes: number) {
+  async saveObject(hash: string, bytes: number, root = this.root) {
     const live = this.object(hash);
-    const saved = this.historyObject(hash);
+    const saved = this.historyObject(hash,root);
     const stamp = async (path: string) => {
       const s = await lstat(path, { bigint: true });
       if (!s.isFile() || s.size !== BigInt(bytes)) throw new Error('原件或恢复副本异常，请校验图库');
@@ -590,7 +595,7 @@ export class Library {
     };
     const original = await stamp(live);
     let copy = await stamp(saved).catch(e => { if (e.code !== 'ENOENT') throw e; });
-    if (copy && this.verified.get(hash) === original + ':' + copy) return;
+    if (copy && this.verified.get(saved) === original + ':' + copy) return;
     if (copy) {
       if (original === copy || !await fileMatches(saved, hash, bytes)) throw new Error('恢复副本校验失败，请先进行独立备份');
       if (!await fileMatches(live, hash, bytes)) throw new Error('原件已损坏，请校验图库');
@@ -599,11 +604,17 @@ export class Library {
       const temp = saved + '.' + uid();
       try {
         await verifiedCopy(live, temp, hash, bytes);
-        await link(temp, saved);
+        // Both files are on the backup volume. Removable exFAT disks may lack hard links.
+        try { await link(temp,saved); }
+        catch (error) {
+          if (!['ENOTSUP','EOPNOTSUPP','EPERM','ENOSYS','EINVAL'].includes(error.code)) throw error;
+          if (await lstat(saved).catch(e=>{if(e.code!=='ENOENT') throw e;})) throw error;
+          await rename(temp,saved);
+        }
       } finally { await rm(temp, {force:true}); }
       copy = await stamp(saved);
     }
-    this.verified.set(hash, original + ':' + copy);
+    this.verified.set(saved, original + ':' + copy);
   }
 
   // One independent copy per hash. Only retire bytes referenced exclusively by expired points.
@@ -633,37 +644,77 @@ export class Library {
       await rm(join(retired,'shitu-backup.json'));
       await rmdir(retired);
       for (const {hash} of objects) if (!keep.has(hash)) {
-        await ensureFolder(dirname(this.historyObject(hash)));
-        await rm(this.historyObject(hash), {force:true});
-        this.verified.delete(hash);
+        const file = this.historyObject(hash,dirname(dir));
+        await ensureFolder(dirname(file));
+        await rm(file, {force:true});
+        this.verified.delete(file);
       }
+    }
+  }
+
+  async checkpoint(root:string) {
+    const dir = join(root,historyName);
+    await ensureFolder(dir);
+    await ensureFolder(join(dir,'objects'));
+    const points = await Library.points(root);
+    let point = points[0] ?? '';
+    const target = await this.backup(dir,true,point);
+    const prior = join(dir,point);
+    if (point && await digest(join(prior,filename)).catch(() => '') === await digest(join(target,filename))
+        && await digest(join(prior,'shitu-backup.json')).catch(() => '') === await digest(join(target,'shitu-backup.json'))) {
+      await rm(target,{recursive:true});
+    } else {
+      point = basename(target);
+      points.unshift(point);
+    }
+    await this.rotate(dir,points);
+    return point;
+  }
+
+  async configureExternal(parent:string) {
+    parent = await realpath(parent);
+    await safeDestination(parent);
+    if (within(this.root,parent)) throw new Error('请选择当前图库外的位置');
+    const token = uid();
+    const root = join(parent,'拾图自动备份-'+token);
+    await mkdir(root);
+    await writeFile(join(root,'.shitu-target'),token,{flag:'wx',flush:true});
+    const point = await this.checkpoint(root);
+    return {root,token,point};
+  }
+
+  async syncExternal(force=false) {
+    const target = this.external;
+    if (!target) return;
+    try {
+      await this.checkOnline();
+      const changes = Number(this.db.prepare('SELECT total_changes() n').get().n);
+      if (!jobId.test(target.token) || !(await lstat(target.root)).isDirectory() ||
+          await realpath(target.root) !== target.root ||
+          await readFile(join(target.root,'.shitu-target'),'utf8') !== target.token)
+        throw new Error('备份盘标识不匹配，请接入原备份盘');
+      if (!force && !this.externalError && this.externalChanges===changes) return;
+      if (force || this.externalError) this.verified.clear();
+      this.externalPoint = await this.checkpoint(target.root);
+      this.externalChanges = changes;
+      this.externalError = '';
+    } catch (e) {
+      this.externalError = e.code==='ENOENT' ? '备份盘未连接或目录已移走，重新连接后自动重试' : message(e);
     }
   }
 
   async protect(force = false) {
     try {
       const changes = Number(this.db.prepare('SELECT total_changes() n').get().n);
-      if (!force && !this.protectionError && this.savedChanges === changes) return;
-      await this.checkOnline();
-      if (force) this.verified.clear();
-      const dir = join(this.root,historyName);
-      await ensureFolder(dir);
-      await ensureFolder(join(dir,'objects'));
-      const points = await Library.points(this.root);
-      this.lastPoint = points[0] ?? '';
-      const target = await this.backup(dir,true);
-      const prior = join(dir,this.lastPoint);
-      if (this.lastPoint && await digest(join(prior,filename)).catch(() => '') === await digest(join(target,filename))
-          && await digest(join(prior,'shitu-backup.json')).catch(() => '') === await digest(join(target,'shitu-backup.json'))) {
-        await rm(target,{recursive:true});
-      } else {
-        this.lastPoint = basename(target);
-        points.unshift(this.lastPoint);
+      if (force || this.protectionError || this.savedChanges !== changes) {
+        await this.checkOnline();
+        if (force) this.verified.clear();
+        this.lastPoint = await this.checkpoint(this.root);
+        this.savedChanges = changes;
+        this.protectionError = '';
       }
-      this.savedChanges = changes;
-      this.protectionError = '';
-      await this.rotate(dir,points);
     } catch (e) { this.protectionError = message(e); }
+    await this.syncExternal(force);
   }
 
   async audit() {
@@ -691,10 +742,10 @@ export class Library {
     await this.protect(true);
   }
 
-  async backup(destination: string, automatic = false) {
+  async backup(destination: string, automatic = false, previous = '') {
     await this.checkOnline();
     if (!automatic) await safeDestination(destination);
-    const target = join(destination, automatic ? String(Math.max(Date.now(), Number(this.lastPoint.slice(0,13))+1)) + '-' + uid() : `拾图备份-${uid()}`);
+    const target = join(destination, automatic ? String(Math.max(Date.now(), Number(previous.slice(0,13))+1)) + '-' + uid() : `拾图备份-${uid()}`);
     const stage = target + '.partial';
     await mkdir(stage);
     try {
@@ -710,7 +761,7 @@ export class Library {
       for (const asset of rows) {
         const hash = String(asset.hash);
         if (automatic) {
-          try { await this.saveObject(hash, Number(asset.bytes)); }
+          try { await this.saveObject(hash, Number(asset.bytes),dirname(destination)); }
           catch (error) {
             if (['ENOSPC','ENODEV','EIO'].includes(error.code)) throw error;
             failure ??= error;

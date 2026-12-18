@@ -321,6 +321,9 @@ try {
   assert.equal(await js("getComputedStyle($('snip'),'::after').transitionDuration"),'0s');
 
   assert.ok((await readFile(stored)).equals(await readFile(src)));
+  await click('autoBackup');
+  await until("$('formDialog').open && $('fields').querySelector('select')?.value==='choose'");
+  await js("document.querySelector('#formDialog button').click()");
   await click('protection');
   await until("$('formDialog').open");
   assert.ok(await js("$('fields').textContent.includes('.shitu-history')"));
