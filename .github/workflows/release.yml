@@ -1,0 +1,111 @@
+name: 拾图打包与发布
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Asahielio/shitu'
+    runs-on: ubuntu-latest
+    outputs:
+      number: ${{ steps.check.outputs.number }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: check
+        shell: bash
+        run: |
+          set -eu
+          version=$(jq -r .version package.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$version" = "$(jq -r .version package-lock.json)"
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "已有对应标签，跳过发布"
+          else
+            echo "number=$version" >> "$GITHUB_OUTPUT"
+          fi
+  build:
+    needs: version
+    if: needs.version.outputs.number != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 4c4e2f11677f4bbce782cd35921299cd6606de81
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: node previous/scripts/build.mjs
+      - run: node scripts/compatibility.mjs previous
+      - if: runner.os == 'Windows'
+        run: npm run dist:win -- --config.win.signExecutable=false --config.compression=store
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/Asahielio/shitu/releases/download/v0.1.10/Shitu-0.1.10-win-x64.exe -OutFile previous.exe
+          if ((Get-FileHash previous.exe).Hash -ne '4cff0f52b950ce19c5b5b422a19a355405890169e5178dfacee2ecab77ba79cf') { throw 'Previous package mismatch' }
+          ./scripts/windows-install.ps1
+      - if: runner.os == 'macOS'
+        run: |
+          npm run dist:mac -- --config.mac.identity=null
+          hdiutil verify dist/*.dmg
+          node scripts/viewer-smoke.mjs dist/mac-arm64/Shitu.app/Contents/MacOS/Shitu
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: package-${{ runner.os }}
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
+          path: |
+            dist/Shitu-*-win-x64.exe
+            dist/Shitu-*-mac-arm64.dmg
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - name: 生成校验值并发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.number }}
+        run: |
+          set -eu
+          cp docs/Shitu-Quickstart.txt release/
+          cd release
+          win="Shitu-$VERSION-win-x64.exe"
+          mac="Shitu-$VERSION-mac-arm64.dmg"
+          test -s "$win" && test -s "$mac"
+          sha256sum "$mac" "$win" Shitu-Quickstart.txt > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          gh release create "v$VERSION" "$win" "$mac" Shitu-Quickstart.txt SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "拾图 v$VERSION · 试用版" --notes-file ../docs/release.md

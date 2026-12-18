@@ -270,3 +270,124 @@ test('group moves keep other memberships and undo respects existing destination'
   assert.throws(()=>library.edit(ids,{collection:'missing',unlink:a}));
   assert.deepEqual(counts(),[2,1,1]);
 });
+
+test('auto-protection on create/import, bit rot and missing bytes, verified repair without source', async t => {
+  const f = await fixture(t);
+  const lib = f.library;
+  assert.equal((await Library.points(f.path)).length,1);
+  const input = join(f.root,'收藏.png');
+  await copyFile(sample,input);
+  await importPaths(lib,[input]);
+  await rm(input);
+  const {hash} = lib.list()[0];
+  assert.equal(await digest(lib.historyObject(hash)),hash);
+  const damaged = await readFile(lib.object(hash));
+  damaged[20] ^= 1;
+  await writeFile(lib.object(hash),damaged);
+  assert.deepEqual(await lib.audit(),{checked:1,bad:1});
+  assert.ok(lib.protectionError);
+  assert.equal(await digest(lib.historyObject(hash)),hash);
+  await lib.recoverOriginal(lib.issues()[0].id);
+  assert.equal(await digest(lib.object(hash)),hash);
+  await rm(lib.object(hash));
+  assert.equal((await lib.audit()).bad,1);
+  await lib.recoverOriginal(lib.issues()[0].id);
+  assert.equal(await digest(lib.object(hash)),hash);
+  assert.equal(lib.issues().length,0);
+  assert.equal(lib.protectionError,'');
+});
+
+test('destroyed live database: recover tags, group and bytes to separate directory without opening damaged source', async t => {
+  const f = await fixture(t);
+  const lib = f.library;
+  const input = join(f.root,'作品.png');
+  await copyFile(sample,input);
+  const group = lib.collection('作品集');
+  await importPaths(lib,[input],group);
+  const {id, hash} = lib.list()[0];
+  lib.edit([id],{addTags:['青色'], note:'原始注释'});
+  await lib.close();
+  const db = join(f.path,'library.sqlite');
+  await writeFile(db,'broken database contents');
+  await assert.rejects(Library.open(f.path));
+  const point = join(f.path,'.shitu-history',(await Library.points(f.path))[0]);
+  await assert.rejects(Library.open(point),/备份/);
+  const target = await Library.restore(point,await f.make('新目录'));
+  const restored = await Library.open(target);
+  try {
+    assert.equal(restored.list({query:'青色',collection:group})[0].note,'原始注释');
+    assert.equal(await digest(restored.object(hash)),hash);
+    assert.equal(await readFile(db,'utf8'),'broken database contents');
+  } finally { await restored.close(); }
+});
+
+test('bad backup cannot be opened or restored, failed checkpoint blocks purge, external backup still usable', async t => {
+  const f = await fixture(t);
+  const input = join(f.root,'图片.png');
+  await copyFile(sample,input);
+  const lib = f.library;
+  await importPaths(lib,[input]);
+  const {id,hash}=lib.list()[0];
+  lib.edit([id],{trash:true});
+  await lib.protect();
+  const dir = join(f.path,'.shitu-history',lib.lastPoint);
+  await writeFile(lib.historyObject(hash),'invalid');
+  await assert.rejects(lib.purge([id]),/停止删除/);
+  assert.equal(await digest(lib.object(hash)),hash);
+  const dest = await f.make('恢复');
+  await assert.rejects(Library.restore(dir,dest),/校验失败/);
+  assert.deepEqual(await readdir(dest),[]);
+  const external = await lib.backup(await f.make('外部'));
+  await assert.rejects(Library.open(external),/备份/);
+  await assert.rejects(lib.backup(f.path),/之外/);
+  await assert.rejects(Library.open(await f.make('外部/'+basename(external)+'/子目录'),true));
+  const recovered = await Library.open(await Library.restore(external,dest));
+  try { assert.equal(recovered.list({trash:true})[0].hash,hash); } finally { await recovered.close(); }
+});
+
+test('20-step undo, restore after purge, bounded rotation and no churn on idle reopen',async t=>{
+  const f=await fixture(t);
+  const input=join(f.root,'作品.png');
+  await copyFile(sample,input);
+  const lib=f.library;
+  await importPaths(lib,[input]);
+  const {id,hash}=lib.list()[0];
+  for (let i=1;i<=23;i++) {
+    lib.edit([id],{note:'步骤'+i});
+    await lib.protect();
+    assert.equal(lib.protectionError,'');
+  }
+  assert.equal((await Library.points(f.path)).length,20);
+  for(let i=0;i<20;i++) assert.ok(lib.undo());
+  assert.equal(lib.undo(),false);
+  assert.equal(lib.asset(id).note,'步骤3');
+  lib.edit([id],{trash:true});
+  await lib.purge([id]);
+  const points=await Library.points(f.path);
+  const recovered=await Library.open(await Library.restore(join(f.path,'.shitu-history',points[1]),await f.make('还原')));
+  try {
+    assert.equal(await digest(recovered.object(hash)),hash);
+    assert.equal(recovered.list({trash:true})[0].note,'步骤3');
+  } finally { await recovered.close(); }
+  await f.reopen();
+  assert.deepEqual(await Library.points(f.path),points);
+});
+
+test('backup directory unavailable, retry preserves successful import and prior checkpoint',async t=>{
+  const {rename} = await import('node:fs/promises');
+  const f=await fixture(t);
+  const lib=f.library;
+  const input=join(f.root,'图片.png');
+  await copyFile(sample,input);
+  const folder=join(f.path,'.shitu-history');
+  await rename(folder,folder+'-offline');
+  await writeFile(folder,'occupied');
+  assert.equal((await importPaths(lib,[input])).added,1);
+  assert.ok(lib.protectionError);
+  assert.equal(await digest(lib.object(lib.list()[0].hash)),await digest(input));
+  assert.equal(await readFile(folder,'utf8'),'occupied');
+  await rm(folder); await rename(folder+'-offline',folder);
+  await lib.audit();
+  assert.equal(lib.protectionError,'');
+  assert.equal((await Library.points(f.path)).length,2);
+});

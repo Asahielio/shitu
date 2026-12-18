@@ -52,7 +52,8 @@ await library.close();
 await writeFile(join(profile, 'last-library.json'), JSON.stringify({path:libraryPath}));
 const port = 0;
 const child = spawn(exe, [...(appPath ? [appPath] : []), '--remote-debugging-port='+port, '--disable-background-networking'], {
-  env: { PATH: process.env.PATH, HOME: root, SHITU_SMOKE_PROFILE: profile, TMPDIR: root },
+  env: { ...(process.platform === 'win32' ? {SystemRoot:process.env.SystemRoot, USERPROFILE:root,
+    LOCALAPPDATA:profile, APPDATA:profile, TEMP:root, TMP:root} : {}), PATH: process.env.PATH, HOME: root, SHITU_SMOKE_PROFILE: profile, TMPDIR: root },
   stdio: ['ignore','ignore','pipe'],
 });
 let stderr = '';
@@ -316,6 +317,15 @@ try {
   assert.equal(await js("getComputedStyle($('snip'),'::after').transitionDuration"),'0s');
 
   assert.ok((await readFile(stored)).equals(await readFile(src)));
+  await click('protection');
+  await until("$('formDialog').open");
+  assert.ok(await js("$('fields').textContent.includes('.shitu-history')"));
+  await js("document.querySelector('#formDialog button.primary').click()");
+  await until("$('status').textContent.includes('恢复副本已校验')");
+  await click('history');
+  await until("$('formDialog').open && $('fields').querySelectorAll('option').length>=3");
+  await js("document.querySelector('#formDialog button').click()");
+  console.log('通过：本地路径、完整校验、历史版本列表');
   await click('close');
   await until("!state.name && $('empty').querySelectorAll('button').length===2");
   await sleep(330);

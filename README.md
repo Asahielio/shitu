@@ -4,23 +4,27 @@
 <h1 align="center">拾图 · Shitu</h1>
 <p align="center">把散落在电脑里的参考图收进一个库。按标签找图，拖动分组，裁好直接复制。</p>
 <p align="center">
-  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.10/Shitu-0.1.10-win-x64.exe"><b>下载 Windows 版</b></a>　·　
-  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.10/Shitu-0.1.10-mac-arm64.dmg"><b>下载 Mac 版</b></a>　·　
+  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.11/Shitu-0.1.11-win-x64.exe"><b>下载 Windows 版</b></a>　·　
+  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.11/Shitu-0.1.11-mac-arm64.dmg"><b>下载 Mac 版</b></a>　·　
   <a href="docs/guide.md">使用说明</a>
 </p>
 
 ## 下载与安装
 
-**v0.1.10 试用版** · 简体中文 · 无需注册 · 可离线使用
+**v0.1.11 试用版** · 简体中文 · 无需注册 · 可离线使用
 
 | 电脑 | 安装包 | 下载后怎么做 |
 | --- | --- | --- |
-| Windows 64 位，Intel 或 AMD 处理器 | [EXE · 117 MiB](https://github.com/Asahielio/shitu/releases/download/v0.1.10/Shitu-0.1.10-win-x64.exe) | 运行安装包，在开始菜单打开「拾图」 |
-| Mac，Apple 芯片（M 系列） | [DMG · 118 MiB](https://github.com/Asahielio/shitu/releases/download/v0.1.10/Shitu-0.1.10-mac-arm64.dmg) | 打开磁盘映像，将 Shitu 拖到「应用程序」再打开 |
+| Windows 64 位，Intel 或 AMD 处理器 | [EXE](https://github.com/Asahielio/shitu/releases/download/v0.1.11/Shitu-0.1.11-win-x64.exe) | 运行安装包，在开始菜单打开「拾图」 |
+| Mac，Apple 芯片（M 系列） | [DMG](https://github.com/Asahielio/shitu/releases/download/v0.1.11/Shitu-0.1.11-mac-arm64.dmg) | 打开磁盘映像，将 Shitu 拖到「应用程序」再打开 |
 
 只需下载对应系统的一个安装包。发布页的 **Source code** 是开发用源码。暂未提供 Intel Mac、Linux 或手机安装包。
 
-> 当前安装包未签名，Mac 版未公证，系统可能拦截。请从[项目发布页](https://github.com/Asahielio/shitu/releases/tag/v0.1.10)下载并[核对文件](docs/guide.md#verify)。建议先用几张副本试用。Mac 版已做桌面测试，Windows 本版已校验安装包，尚未完成系统安装复测。
+> 当前安装包未签名，Mac 版未公证，系统可能拦截。请从[项目发布页](https://github.com/Asahielio/shitu/releases/tag/v0.1.11)下载并[核对文件](docs/guide.md#verify)。建议先用几张副本试用。Mac 版已做桌面测试，Windows 本版已校验安装包，尚未完成系统安装复测。
+
+## 先保护好图片
+
+图库请放在安装目录外。点击「素材库 → 位置与安全检查」查看路径、恢复点并校验原件。可连续撤销 20 次整理，也可把历史版本恢复到新目录。**同盘副本无法防止硬盘故障，升级前请在另一块盘创建备份。** [查看恢复步骤与自定义安装位置](docs/safety.md)
 
 ## 谁会用得上
 
@@ -32,7 +36,7 @@
 
 ## 从第一张图开始
 
-1. 点 **新建库**，选择本地磁盘上的空文件夹。导入会复制原件，请留出空间。
+1. 点 **新建库**，选择本地磁盘上的空文件夹。导入会复制原件并尝试建立本地恢复点，请预留两倍以上空间。
 2. 把图片或文件夹拖进窗口。点「分组」旁的 **＋**，新建「海报参考」，把图片拖进去。
 3. 右键图片，点 **编辑详情**，添加标签 `蓝色，海边`。下次搜索 `海边 蓝色` 就能找回来。
 4. 双击预览。鼠标移到下方图标可看功能名。点 **裁剪**，框选后复制，或另存为 PNG 副本。

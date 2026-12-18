@@ -137,6 +137,9 @@ async function refresh() {
     dragKey = dragPending = dragToken = '';
   }
   state = snapshot;
+  $('warning').hidden = !state.protectionError;
+  $('warning').title = state.protectionError || '';
+  $('undo').title = '撤销整理 · 可撤销 ' + (state.undoCount || 0) + ' 步';
   if (collection && !state.collections?.some(group => group.id === collection)) collection = '';
   const side = $('collections').parentElement!;
   const old = side.querySelector('[aria-current=page]') as HTMLElement | null;
@@ -505,6 +508,30 @@ async function edit(change: any) { await api.edit(selectedIds(), change); await 
 click('new', async () => { if (await api.chooseLibrary(true)) { notice(''); await refresh(); } });
 click('open', async () => { if (await api.chooseLibrary(false)) { notice(''); await refresh(); } });
 click('close', async () => { await api.closeLibrary(); await refresh(); notice(''); });
+const pointTime = (id: string) => new Date(Number(id.slice(0,13))).toLocaleString('zh-CN',{hour12:false});
+click('warning', () => $('protection').click());
+click('protection', async () => {
+  const fields = [
+    node('p','素材库位置　' + state.root),
+    node('p','本地恢复点　' + (state.lastPoint ? pointTime(state.lastPoint) : '尚未创建')),
+    node('p',state.protectionError ? '自动备份异常　' + state.protectionError : '最近 20 个版本保存在库内的 .shitu-history 文件夹。同盘副本无法防止硬盘故障，请定期在另一块盘创建备份。'),
+    node('p','确定后校验数据库和所有原件（含回收站），并检查恢复副本。大库可能需要几分钟。')
+  ];
+  if (!await ask('位置与安全检查',fields)) return;
+  notice('正在校验素材库和恢复副本…');
+  const {checked,bad} = await api.audit();
+  await refresh();
+  notice(`已检查 ${checked} 项，${bad} 项原件异常。` + (state.protectionError ? '备份异常，请检查' : '恢复副本已校验'));
+});
+click('history', async () => {
+  const points = await api.history();
+  if (!points) return;
+  const select = document.createElement('select');
+  select.name = 'point';
+  for (const [i,id] of points.entries()) select.add(new Option(pointTime(id) + (i === 0 ? ' · 最新' : ' · 第 ' + (i+1) + ' 个'),id));
+  const choice = await ask('恢复历史版本',[select,node('p','选择时间，再选择空目录。恢复后会打开新库，原库保持不变。')]);
+  if (choice && await api.restorePoint(choice.point)) { await refresh(); notice('已打开恢复后的新库'); }
+});
 click('restore', async () => { if (await api.restore()) { await refresh(); notice('素材库已恢复'); } });
 click('backup', async () => { notice('正在备份…'); if (await api.backup()) notice('备份完成', true); else notice('备份已取消', true); });
 click('import', () => runImport(() => api.chooseImport(false, currentCollection())));
@@ -549,7 +576,7 @@ click('purge', async () => {
   const epoch = state.epoch;
   const dialog = $('purgeDialog') as HTMLDialogElement;
   dialog.returnValue = '';
-  $('purgeDescription').textContent = `将删除库内 ${ids.length} 项素材及其原件，无法撤销。`;
+  $('purgeDescription').textContent = `将删除库内 ${ids.length} 项素材及其原件，不能直接撤销。旧恢复点和手动备份可能仍有副本。`;
   dialog.showModal();
   const confirmed = await new Promise(resolve => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
@@ -638,7 +665,12 @@ click('issues', () => {
     const fix = button('选择原件', action(async () => {
       if (await api.repair(issue.id)) { dialog.close(); await refresh(); notice('已恢复原件'); }
     }));
-    row.append(fix);
+    const local = button('从本地副本恢复', action(async () => {
+      dialog.close();
+      await api.recoverOriginal(issue.id);
+      await refresh(); notice('已用校验通过的副本恢复原件');
+    }));
+    row.append(local,fix);
     return row;
   }));
   dialog.showModal();

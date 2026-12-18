@@ -1,6 +1,6 @@
 # 拾图使用说明
 
-[返回主页](../README.md) · [下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.10)
+[返回主页](../README.md) · [下载安装包](https://github.com/Asahielio/shitu/releases/tag/v0.1.11)
 
 ## 安装或升级
 
@@ -9,6 +9,8 @@
 - **已有旧版**　先在「素材库 → 创建备份」中备份，再完全退出旧版。使用同一账户安装新版。若没有自动打开原来的库，点「打开库」选择原文件夹。
 
 两个安装包均未签名，Mac 版未公证。如果系统阻止安装，请先核对下载来源和校验值，保留系统安全设置。仍然无法启动时，记录提示并[反馈问题](https://github.com/Asahielio/shitu/issues/new/choose)。
+
+[更改安装位置、检查原件和恢复历史版本](safety.md)
 
 ## 建库与导入
 
@@ -28,7 +30,7 @@
 | 加入分组 | 从「全部素材」拖入左侧分组，或选中后点「加入分组」 |
 | 移动到另一组 | 在原分组中把图片拖到目标分组，松开鼠标 |
 | 同时保留原分组 | 拖动时按住 Ctrl 或 ⌘，先松鼠标再松键 |
-| 撤销整理 | 拖动中按 Esc 取消，完成后可点右下角「撤销」撤回上一次整理 |
+| 撤销整理 | 拖动中按 Esc 取消，完成后可点右下角「撤销」连续撤回最多 20 次整理 |
 | 添加标签或备注 | 右键选「编辑详情」。多个标签用逗号分隔，多选时可批量修改标签 |
 | 找到一张图 | 搜索名称、标签或备注，用空格组合关键词，再按格式或起始日期筛选 |
 
@@ -72,16 +74,16 @@
 <a id="verify"></a>
 ## 核对下载文件（可选）
 
-从同一版本发布页下载 [SHA256SUMS.txt](https://github.com/Asahielio/shitu/releases/download/v0.1.10/SHA256SUMS.txt)，放在安装包旁。在下载目录打开终端，按系统执行下列命令，将输出的哈希值与文件中对应行逐位比较，字母大小写可忽略。若不同，请勿运行。
+从同一版本发布页下载 [SHA256SUMS.txt](https://github.com/Asahielio/shitu/releases/download/v0.1.11/SHA256SUMS.txt)，放在安装包旁。在下载目录打开终端，按系统执行下列命令，将输出的哈希值与文件中对应行逐位比较，字母大小写可忽略。若不同，请勿运行。
 
 Windows PowerShell
 
 ```powershell
-Get-FileHash .\Shitu-0.1.10-win-x64.exe -Algorithm SHA256
+Get-FileHash .\Shitu-0.1.11-win-x64.exe -Algorithm SHA256
 ```
 
 macOS 终端
 
 ```sh
-shasum -a 256 Shitu-0.1.10-mac-arm64.dmg
+shasum -a 256 Shitu-0.1.11-mac-arm64.dmg
 ```

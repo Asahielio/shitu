@@ -1,9 +1,9 @@
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, relative, isAbsolute, sep } from 'node:path';
 import { hostname } from 'node:os';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -42,14 +42,44 @@ async function* files(path: string, libraryRoot: string): AsyncGenerator<string>
   if (entry.isSymbolicLink()) return;
   if (entry.isFile()) yield path;
   if (entry.isDirectory()) {
-    if (samePath(await realpath(path), libraryRoot)) return;
-    for (const child of await readdir(path)) yield* files(join(path, child), libraryRoot);
+    if (within(libraryRoot, await realpath(path))) return;
+    const children = await readdir(path);
+    if (children.includes(filename) || children.includes('shitu-backup.json') || basename(path) === historyName) return;
+    for (const child of children) yield* files(join(path, child), libraryRoot);
   }
 }
 
-const samePath = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 const jobId = /^[a-f0-9-]{36}$/i;
 
+const historyName = '.shitu-history';
+const generation = /^\d{13}-[a-f0-9-]{36}$/;
+export function within(root: string, path: string) {
+  const delta = relative(root, path);
+  return !isAbsolute(delta) && delta !== '..' && !delta.startsWith('..' + sep);
+}
+async function ensureFolder(path: string) {
+  await mkdir(path, { recursive: true });
+  if (!(await lstat(path)).isDirectory()) throw new Error('不能用链接替代素材库目录');
+}
+async function safeDestination(path: string) {
+  for (let dir = await realpath(path); dirname(dir) !== dir; dir = dirname(dir)) {
+    if (basename(dir) === historyName) throw new Error('请选择素材库外的目录');
+    for (const marker of [filename, 'shitu-backup.json']) {
+      if (await lstat(join(dir, marker)).catch(e => { if (e.code !== 'ENOENT') throw e; }))
+        throw new Error('请选择素材库和备份之外的文件夹');
+    }
+  }
+}
+function checkDb(db: DatabaseSync) {
+  if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok' || db.prepare('PRAGMA foreign_key_check').get())
+    throw new Error('数据库校验失败，请从恢复点或备份恢复到新目录');
+}
+async function verifiedCopy(source: string, target: string, hash: string, bytes: number) {
+  await copyFile(source, target, constants.COPYFILE_EXCL);
+  const handle = await open(target, 'r+');
+  try { await handle.sync(); } finally { await handle.close(); }
+  if (!await fileMatches(target, hash, bytes)) throw new Error('备份原件校验失败');
+}
 class OriginalError extends Error {}
 
 async function fileMatches(path: string, hash: string, bytes: number) {
@@ -134,7 +164,18 @@ export class Library {
   root: string;
   db: DatabaseSync;
   unlock: () => Promise<void>;
-  undoAction?: () => void;
+  undoStack: Array<() => void> = [];
+  set undoAction(action: (() => void) | undefined) {
+    if (!action) { this.undoStack.length = 0; return; }
+    this.undoStack.push(action);
+    if (this.undoStack.length > 20) this.undoStack.shift();
+  }
+  identity = '';
+  protectionError = '';
+  lastPoint = '';
+  savedChanges = -1;
+  verified = new Map<string, string>();
+
 
   constructor(root: string, db: DatabaseSync, unlock: () => Promise<void>) {
     this.root = root;
@@ -145,12 +186,20 @@ export class Library {
 
   static async open(root: string, create = false, confirmLegacy?: () => Promise<boolean>) {
     root = await realpath(root);
-    if (create && (await readdir(root)).length) throw new Error('请选择空文件夹创建素材库');
-    if (!create) await lstat(join(root, filename));
+    const entries = await readdir(root);
+    if (entries.includes('shitu-backup.json') || basename(root).endsWith('.partial') ||
+        root.split(sep).includes(historyName) || basename(root).startsWith('.restore-'))
+      throw new Error('请用「从备份恢复」或「恢复历史版本」，不能直接编辑备份');
+    await safeDestination(dirname(root));
+    if (create && entries.length) throw new Error('请选择空文件夹创建素材库');
+    if (dirname(root) === root) throw new Error('请为图库选择单独的文件夹');
+    if (!create && !(await lstat(join(root, filename))).isFile()) throw new Error('素材库数据库无效');
     const unlock = await ownLock(root, confirmLegacy);
     let db: DatabaseSync | undefined;
     try {
       db = new DatabaseSync(join(root, filename), { timeout: 3000 });
+      db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;');
+      if (!create) checkDb(db);
       if (create) {
         transaction(db, () => db.exec(`PRAGMA application_id=${applicationId}; ${schema}
           ALTER TABLE asset ADD COLUMN source_mtime INTEGER; PRAGMA user_version=${format};`));
@@ -159,25 +208,40 @@ export class Library {
         const version = Number(db.prepare('PRAGMA user_version').get().user_version);
         if (identity !== applicationId || version < 1 || version > format) throw new Error('不支持此素材库版本');
         if (version === 1) {
+          const before = new Library(root,db,unlock);
+          before.identity = await before.fileIdentity();
+          await before.protect(true);
+          if (before.protectionError) throw new Error('升级前自动备份失败，保留旧版库。' + before.protectionError);
           await sqliteBackup(db, join(root, `before-v2-${uid()}.sqlite`));
           transaction(db, () => db.exec('ALTER TABLE asset ADD COLUMN source_mtime INTEGER; PRAGMA user_version=2;'));
         }
       }
       db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;');
-      await mkdir(join(root, 'objects'), { recursive: true });
-      await mkdir(join(root, 'staging'), { recursive: true });
+      await ensureFolder(join(root, 'objects'));
+      await ensureFolder(join(root, 'staging'));
       const library = new Library(root, db, unlock);
+      library.identity = await library.fileIdentity();
       await library.flushDeleted();
       await library.recover();
+      await library.protect();
       return library;
     } catch (error) {
       db?.close();
       await unlock().catch(() => {});
+      if ([11,26].includes(error.errcode)) throw new Error('素材库已损坏，请从恢复点或备份恢复到新目录');
       throw error;
     }
   }
 
-  async close() { this.db.close(); await this.unlock(); }
+  async close() {
+    try { await this.protect(); } finally { this.db.close(); await this.unlock(); }
+  }
+
+  async fileIdentity() {
+    const info = await lstat(join(this.root, filename), { bigint: true });
+    if (!info.isFile()) throw new Error('素材库已离线');
+    return String(info.dev) + '-' + String(info.ino);
+  }
 
   object(hash: string) {
     if (!hashPattern.test(hash)) throw new Error('无效的素材校验值');
@@ -185,7 +249,7 @@ export class Library {
   }
 
   async checkOnline() {
-    if (!(await stat(join(this.root, filename))).isFile()) throw new Error('素材库已离线');
+    if (this.identity !== await this.fileIdentity()) throw new Error('素材库文件已替换，请重新打开');
   }
 
   asset(id: string) {
@@ -207,16 +271,16 @@ export class Library {
     });
   }
 
-  async place(job: any, verifiedStaging = false) {
+  async place(job: any) {
     const staging = join(this.root, 'staging', job.id);
     const target = this.object(job.hash);
-    await mkdir(dirname(target), { recursive: true });
+    await ensureFolder(dirname(target));
     const prior = await lstat(target).catch(error => { if (error.code !== 'ENOENT') throw error; });
     if (prior) {
       if (!await fileMatches(target, job.hash, job.bytes)) throw new OriginalError('库内原件校验失败');
       await rm(staging, { force: true });
     } else {
-      const valid = verifiedStaging || await fileMatches(staging, job.hash, job.bytes).catch(error => {
+      const valid = await fileMatches(staging, job.hash, job.bytes).catch(error => {
         if (error.code === 'ENOENT') return false;
         throw error;
       });
@@ -271,7 +335,7 @@ export class Library {
       if (prior && !await fileMatches(target, hash, bytes)) {
         await copyFile(target, join(this.root, 'staging', 'damaged-' + uid()), constants.COPYFILE_EXCL);
       }
-      await mkdir(dirname(target), { recursive: true });
+      await ensureFolder(dirname(target));
       await rename(stage, target);
       const related = this.db.prepare("SELECT * FROM job WHERE hash=? AND phase='needs-repair'").all(hash);
       for (const row of related) {
@@ -284,11 +348,16 @@ export class Library {
   async import(paths: string[], collection: string | null, progress: (update: any) => void, stopped: () => boolean) {
     await this.checkOnline();
     const result = { added: 0, duplicate: 0, trashed: 0, cancelled: false, failures: [] as any[] };
+    try { return await this.importBatch(paths, collection, progress, stopped, result); }
+    finally { await this.protect(); }
+  }
+
+  async importBatch(paths: string[], collection: string | null, progress: (value: any) => void, stopped: () => boolean, result: any) {
     for (const path of paths) {
       if (stopped()) { result.cancelled = true; break; }
       try {
         const canonical = await realpath(path);
-        if (samePath(canonical, this.root)) throw new Error('不能导入当前素材库');
+        if (within(this.root, canonical)) throw new Error('不能导入当前素材库');
         for await (const source of files(path, this.root)) {
           if (stopped()) { result.cancelled = true; break; }
           let id: string | undefined;
@@ -315,7 +384,7 @@ export class Library {
             const job = { id, name, collection, bytes, hash: hash.digest('hex') };
             this.db.prepare("UPDATE job SET phase='ready',hash=?,bytes=? WHERE id=?").run(job.hash, bytes, id);
             ready = true;
-            await this.place(job, true);
+            await this.place(job);
             result[this.finish(job, Math.floor(before.mtimeMs))]++;
           } catch (error) {
             if (id && !ready) {
@@ -417,9 +486,10 @@ export class Library {
   }
 
   undo() {
-    if (!this.undoAction) return false;
-    transaction(this.db, this.undoAction);
-    this.undoAction = undefined;
+    const action = this.undoStack.at(-1);
+    if (!action) return false;
+    transaction(this.db, action);
+    this.undoStack.pop();
     return true;
   }
 
@@ -427,6 +497,10 @@ export class Library {
     await this.checkOnline();
     const targets = [...new Set(ids)].map(id => this.asset(id));
     if (targets.some(row => row.trashed !== 1)) throw new Error('只能永久删除回收站里的素材');
+    if (targets.length) {
+      await this.protect(true);
+      if (this.protectionError) throw new Error('未能验证删除前的恢复点，已停止删除。' + this.protectionError);
+    }
     transaction(this.db, () => {
       for (const row of targets) {
         this.db.prepare('DELETE FROM membership WHERE asset=?').run(row.id);
@@ -438,10 +512,13 @@ export class Library {
       }
     });
     if (targets.length) this.undoAction = undefined;
-    return { removed: targets.length, pending: await this.flushDeleted() };
+    const pending = await this.flushDeleted();
+    await this.protect();
+    return { removed: targets.length, pending };
   }
 
   async flushDeleted() {
+    await this.checkOnline();
     const jobs = this.db.prepare("SELECT id,hash,phase FROM job WHERE phase IN ('purge-object','purge-staging')").all();
     let pending = 0;
     for (const job of jobs) {
@@ -451,6 +528,8 @@ export class Library {
           if (!jobId.test(String(job.id))) throw new Error('无效的任务标识');
           await rm(join(this.root, 'staging', String(job.id)), { force: true });
         } else if (!this.db.prepare('SELECT 1 FROM asset WHERE hash=?').get(hash)) {
+          if (!hashPattern.test(hash)) throw new Error('原件校验值无效');
+          await ensureFolder(dirname(this.object(hash)));
           await rm(this.object(hash), { force: true });
         }
         this.db.prepare('DELETE FROM job WHERE id=?').run(job.id);
@@ -486,9 +565,136 @@ export class Library {
     return outputs;
   }
 
-  async backup(destination: string) {
+  static async points(root: string) {
+    const dir = join(root, historyName);
+    const entries = await readdir(dir, { withFileTypes: true }).catch(e => {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    });
+    return entries.filter(entry => entry.isDirectory() && generation.test(entry.name))
+      .map(entry => entry.name).sort().reverse();
+  }
+
+  historyObject(hash: string) {
+    if (!hashPattern.test(hash)) throw new Error('原件校验值无效');
+    return join(this.root, historyName, 'objects', hash.slice(0, 2), hash);
+  }
+
+  async saveObject(hash: string, bytes: number) {
+    const live = this.object(hash);
+    const saved = this.historyObject(hash);
+    const stamp = async (path: string) => {
+      const s = await lstat(path, { bigint: true });
+      if (!s.isFile() || s.size !== BigInt(bytes)) throw new Error('原件或恢复副本异常，请校验图库');
+      return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join('/');
+    };
+    const original = await stamp(live);
+    let copy = await stamp(saved).catch(e => { if (e.code !== 'ENOENT') throw e; });
+    if (copy && this.verified.get(hash) === original + ':' + copy) return;
+    if (copy) {
+      if (original === copy || !await fileMatches(saved, hash, bytes)) throw new Error('恢复副本校验失败，请先进行独立备份');
+      if (!await fileMatches(live, hash, bytes)) throw new Error('原件已损坏，请校验图库');
+    } else {
+      await ensureFolder(dirname(saved));
+      const temp = saved + '.' + uid();
+      try {
+        await verifiedCopy(live, temp, hash, bytes);
+        await link(temp, saved);
+      } finally { await rm(temp, {force:true}); }
+      copy = await stamp(saved);
+    }
+    this.verified.set(hash, original + ':' + copy);
+  }
+
+  // One independent copy per hash. Only retire bytes referenced exclusively by expired points.
+  async rotate(dir: string, points: string[]) {
+    if (points.length <= 20) return;
+    const keep = new Set<string>();
+    const expired: any[] = [];
+    for (const [i, point] of points.entries()) {
+      const folder = join(dir, point);
+      const manifest = JSON.parse(await readFile(join(folder, 'shitu-backup.json'), 'utf8'));
+      if (!manifest.automatic || ![1,format].includes(manifest.format) || !Array.isArray(manifest.objects) ||
+          (await readdir(folder)).length !== 2 || await digest(join(folder,filename)) !== manifest.databaseHash)
+        throw new Error('历史记录异常，已停止清理旧版本');
+      const snapshot = new DatabaseSync(join(folder,filename),{readOnly:true,allowExtension:false});
+      try {
+        snapshot.exec('PRAGMA trusted_schema=OFF');
+        if (JSON.stringify(snapshot.prepare('SELECT hash,bytes FROM asset ORDER BY hash').all()) !== JSON.stringify(manifest.objects))
+          throw new Error('历史清单与数据库不符，已保留旧版本');
+      } finally { snapshot.close(); }
+      if (i < 20) for (const item of manifest.objects) keep.add(item.hash);
+      else expired.push({folder, objects:manifest.objects});
+    }
+    for (const { folder, objects } of expired) {
+      const retired = folder + '.retired';
+      await rename(folder, retired);
+      await rm(join(retired,filename));
+      await rm(join(retired,'shitu-backup.json'));
+      await rmdir(retired);
+      for (const {hash} of objects) if (!keep.has(hash)) {
+        await ensureFolder(dirname(this.historyObject(hash)));
+        await rm(this.historyObject(hash), {force:true});
+        this.verified.delete(hash);
+      }
+    }
+  }
+
+  async protect(force = false) {
+    try {
+      const changes = Number(this.db.prepare('SELECT total_changes() n').get().n);
+      if (!force && !this.protectionError && this.savedChanges === changes) return;
+      await this.checkOnline();
+      if (force) this.verified.clear();
+      const dir = join(this.root,historyName);
+      await ensureFolder(dir);
+      await ensureFolder(join(dir,'objects'));
+      const points = await Library.points(this.root);
+      this.lastPoint = points[0] ?? '';
+      const target = await this.backup(dir,true);
+      const prior = join(dir,this.lastPoint);
+      if (this.lastPoint && await digest(join(prior,filename)).catch(() => '') === await digest(join(target,filename))
+          && await digest(join(prior,'shitu-backup.json')).catch(() => '') === await digest(join(target,'shitu-backup.json'))) {
+        await rm(target,{recursive:true});
+      } else {
+        this.lastPoint = basename(target);
+        points.unshift(this.lastPoint);
+      }
+      this.savedChanges = changes;
+      this.protectionError = '';
+      await this.rotate(dir,points);
+    } catch (e) { this.protectionError = message(e); }
+  }
+
+  async audit() {
     await this.checkOnline();
-    const target = join(destination, `拾图备份-${uid()}`);
+    checkDb(this.db);
+    const rows = this.db.prepare('SELECT name,hash,bytes FROM asset').all();
+    let bad = 0;
+    for (const {name,hash,bytes} of rows) {
+      const ok = await fileMatches(this.object(String(hash)),String(hash),Number(bytes)).catch(() => false);
+      if (!ok) {
+        bad++;
+        this.db.prepare(`INSERT INTO job(id,name,hash,bytes,phase,error)
+          SELECT ?,?,?,?,'needs-repair','原件缺失或校验失败'
+          WHERE NOT EXISTS(SELECT 1 FROM job WHERE hash=? AND phase='needs-repair')`).run(uid(),name,hash,bytes,hash);
+      }
+    }
+    await this.protect(true);
+    return { checked:rows.length, bad };
+  }
+
+  async recoverOriginal(id: string) {
+    const issue = this.issues().find(item => item.id === id);
+    if (!issue) throw new Error('未找到待修复项');
+    await this.repair(id,this.historyObject(String(issue.hash)));
+    await this.protect(true);
+  }
+
+  async backup(destination: string, automatic = false) {
+    await this.checkOnline();
+    if (!automatic) await safeDestination(destination);
+    const target = join(destination, automatic ? String(Math.max(Date.now(), Number(this.lastPoint.slice(0,13))+1)) + '-' + uid() : `拾图备份-${uid()}`);
     const stage = target + '.partial';
     await mkdir(stage);
     try {
@@ -496,18 +702,29 @@ export class Library {
       const snapshot = new DatabaseSync(join(stage, filename));
       let rows;
       try {
-        snapshot.exec('DELETE FROM job;');
+        snapshot.exec('PRAGMA trusted_schema=OFF; DELETE FROM job;');
+        checkDb(snapshot);
         rows = snapshot.prepare('SELECT hash,bytes FROM asset ORDER BY hash').all();
       } finally { snapshot.close(); }
+      let failure: Error | undefined;
       for (const asset of rows) {
         const hash = String(asset.hash);
-        const output = join(stage, 'objects', hash.slice(0, 2), hash);
-        await mkdir(dirname(output), { recursive: true });
-        await copyFile(this.object(hash), output);
-        if (await digest(output) !== hash) throw new Error('备份原件校验失败');
+        if (automatic) {
+          try { await this.saveObject(hash, Number(asset.bytes)); }
+          catch (error) {
+            if (['ENOSPC','ENODEV','EIO'].includes(error.code)) throw error;
+            failure ??= error;
+          }
+        }
+        else {
+          const output = join(stage, 'objects', hash.slice(0, 2), hash);
+          await mkdir(dirname(output), { recursive: true });
+          await verifiedCopy(this.object(hash), output, hash, Number(asset.bytes));
+        }
       }
-      const manifest = { format, databaseHash: await digest(join(stage, filename)), objects: rows };
-      await writeFile(join(stage, 'shitu-backup.json'), JSON.stringify(manifest, null, 2));
+      if (failure) throw failure;
+      const manifest = { format: Number(this.db.prepare('PRAGMA user_version').get().user_version), automatic, databaseHash: await digest(join(stage, filename)), objects: rows };
+      await writeFile(join(stage, 'shitu-backup.json'), JSON.stringify(manifest), { flag: 'wx', flush: true });
       await rename(stage, target);
       return target;
     } catch (error) { await rm(stage, { recursive: true, force: true }); throw error; }
@@ -516,6 +733,9 @@ export class Library {
   static async restore(source: string, destination: string) {
     const manifest = JSON.parse(await readFile(join(source, 'shitu-backup.json'), 'utf8'));
     if (![1, format].includes(manifest.format) || !Array.isArray(manifest.objects)) throw new Error('不支持此备份版本');
+    await safeDestination(destination);
+    if (manifest.automatic && (basename(dirname(source)) !== historyName || !generation.test(basename(source))))
+      throw new Error('恢复点必须和本地备份原件放在一起');
     if (destination === source || (await readdir(destination)).length) throw new Error('请选择空文件夹恢复');
     const target = join(destination, '拾图素材库');
     const stage = join(destination, '.restore-' + uid());
@@ -525,6 +745,8 @@ export class Library {
       if (await digest(join(stage, filename)) !== manifest.databaseHash) throw new Error('备份校验失败');
       const db = new DatabaseSync(join(stage, filename), { readOnly: true, allowExtension: false });
       try {
+        db.exec('PRAGMA trusted_schema=OFF');
+        checkDb(db);
         if (db.prepare('PRAGMA application_id').get().application_id !== applicationId ||
             db.prepare('PRAGMA user_version').get().user_version !== manifest.format ||
             JSON.stringify(db.prepare('SELECT hash,bytes FROM asset ORDER BY hash').all()) !== JSON.stringify(manifest.objects)) {
@@ -536,8 +758,7 @@ export class Library {
         const relative = join('objects', asset.hash.slice(0, 2), asset.hash);
         const output = join(stage, relative);
         await mkdir(dirname(output), { recursive: true });
-        await copyFile(join(source, relative), output);
-        if (await digest(output) !== asset.hash) throw new Error('备份原件校验失败');
+        await verifiedCopy(join(manifest.automatic ? dirname(source) : source, relative), output, asset.hash, asset.bytes);
       }
       await rename(stage, target);
       return target;

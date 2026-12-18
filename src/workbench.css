@@ -99,3 +99,6 @@ footer button {white-space:nowrap;padding:5px 8px}
 #collections button {padding-right:39px}
 .groupTotal {position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:11px;font-variant-numeric:tabular-nums;opacity:.78}
 .groupTotal::before {content:attr(data-count)}
+
+#fields p {overflow-wrap:anywhere; max-width:440px; margin:0; line-height:1.65}
+footer #warning {color:var(--mark); font-weight:600}

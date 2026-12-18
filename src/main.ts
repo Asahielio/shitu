@@ -1,8 +1,8 @@
 import { app, clipboard, ClipboardItem, BrowserWindow, dialog, ipcMain, Menu, nativeImage, protocol, session, shell } from 'electron';
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, mkdir, realpath, rename, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Library, message } from './library.js';
+import { Library, message, within } from './library.js';
 import { randomUUID } from 'node:crypto';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'shitu-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
@@ -42,7 +42,11 @@ function handler(name: string, action: (...args: any[]) => any, serialized = fal
   ipcMain.handle(name, (event, ...args) => {
     if (!trusted(event)) throw new Error('操作不可用');
     const run = async () => {
-      try { return await action(...args); }
+      try {
+        const result = await action(...args);
+        if (['edit','collection','remove-collection','undo','repair'].includes(name)) await library?.protect();
+        return result;
+      }
       catch (error) { throw new Error(message(error)); }
     };
     return serialized ? enqueue(run) : run();
@@ -54,8 +58,18 @@ async function pick(properties: Electron.OpenDialogOptions['properties'], title:
   });
   return result.canceled ? [] : result.filePaths;
 }
+async function safePath(path: string) {
+  const canonical = await realpath(path);
+  const program = dirname(app.getPath('exe'));
+  const base = process.platform === 'darwin' ? join(program,'../..') : program;
+  for (const dir of [app.getPath('userData'), ...(app.isPackaged ? [base] : [])]) {
+    if (within(await realpath(dir), canonical)) throw new Error('请选择安装和程序配置目录以外的位置，建议使用「图片」文件夹');
+  }
+  return canonical;
+}
 async function setLibrary(path: string, create = false, interactive = false) {
-  if (library?.root === path) return true;
+  path = await safePath(path);
+  if (library?.root === path) { await library.checkOnline(); return true; }
   const confirm = interactive ? async () => {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', message: '素材库可能仍在使用',
@@ -72,7 +86,12 @@ async function setLibrary(path: string, create = false, interactive = false) {
   retryBatch = undefined;
   startupError = '';
   if (old) await old.close();
-  await writeFile(join(app.getPath('userData'), 'last-library.json'), JSON.stringify({ path: next.root }));
+  const location = join(app.getPath('userData'), 'last-library.json');
+  const tmp = location + '.' + randomUUID();
+  try {
+    await writeFile(tmp, JSON.stringify({ path: next.root }), {flag:'wx',flush:true});
+    await rename(tmp, location);
+  } catch { startupError = '无法记住库位置，下次请手动打开素材库'; }
   return true;
 }
 function progress(value: any) { if (!win.isDestroyed()) win.webContents.send('progress', value); }
@@ -166,7 +185,11 @@ app.whenReady().then(async () => {
     if (!item.isDirectory() || !/^session-[a-zA-Z0-9]+$/.test(item.name)) continue;
     const path = join(dragCache, item.name);
     const info = await stat(path).catch(() => undefined);
-    if (info && Date.now() - info.mtimeMs > 7 * 86400000) await rm(path, { recursive: true, force: true }).catch(() => {});
+    if (info && Date.now() - info.mtimeMs > 7 * 86400000) {
+      const files = await readdir(path,{recursive:true}).catch(() => null);
+      if (files && !files.some(file => /library\.sqlite|shitu-backup|shitu-history/i.test(file)))
+        await rm(path, { recursive: true, force: true }).catch(() => {});
+    }
   }
   dragRoot = await mkdtemp(join(dragCache, 'session-'));
   session.defaultSession.setPermissionRequestHandler((_web, _name, callback) => callback(false));
@@ -223,7 +246,8 @@ app.whenReady().then(async () => {
       return result.added ? '已存入「全部素材」' : '库中已有相同图片';
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, true);
-  handler('state', () => ({ startupError, issues: library?.issues().map(({ id, name, error }) => ({ id, name, error })) ?? [], name: library?.root.split(/[\\/]/).pop(), epoch: mediaEpoch, importing, ...library?.navigation() }));
+  handler('state', () => ({ startupError, root:library?.root, protectionError:library?.protectionError,
+    lastPoint:library?.lastPoint, undoCount:library?.undoStack.length, issues: library?.issues().map(({ id, name, error }) => ({ id, name, error })) ?? [], name: library?.root.split(/[\\/]/).pop(), epoch: mediaEpoch, importing, ...library?.navigation() }));
   handler('choose-library', async (create) => {
     const [path] = await pick(['openDirectory', 'createDirectory'], create ? '选择空文件夹新建库' : '打开素材库');
     return path ? setLibrary(path, Boolean(create), true) : false;
@@ -287,15 +311,30 @@ app.whenReady().then(async () => {
     const icon = nativeImage.createFromPath(fileURLToPath(new URL('./icon.png', import.meta.url))).resize({ width: 48 });
     event.sender.startDrag({ file: pendingDrag.paths[0], files: pendingDrag.paths, icon });
   });
+  handler('audit', () => current().audit(), true);
+  handler('recover-original', async id => { await current().recoverOriginal(id); }, true);
+  let historyRoot = '';
+  handler('history', async () => {
+    historyRoot = library?.root || (await pick(['openDirectory'], '选择原素材库文件夹，即使库已损坏也可选择'))[0];
+    if (!historyRoot) return null;
+    const points = await Library.points(historyRoot);
+    if (!points.length) throw new Error('未找到本地恢复点，请尝试「从备份恢复」');
+    return points;
+  }, true);
+  handler('restore-point', async point => {
+    if (!historyRoot || !(await Library.points(historyRoot)).includes(point)) throw new Error('恢复点已变更，请重新选择');
+    const [dest] = await pick(['openDirectory','createDirectory'], '选择空文件夹恢复，不覆盖原库');
+    return dest ? setLibrary(await Library.restore(join(historyRoot,'.shitu-history',point),await safePath(dest))) : false;
+  }, true);
   handler('backup', async () => {
     const [destination] = await pick(['openDirectory', 'createDirectory'], '选择备份存放位置');
-    return destination ? current().backup(destination) : null;
+    return destination ? current().backup(await safePath(destination)) : null;
   }, true);
   handler('restore', async () => {
     const [source] = await pick(['openDirectory'], '选择拾图备份文件夹');
     if (!source) return false;
     const [destination] = await pick(['openDirectory', 'createDirectory'], '选择空文件夹恢复素材库');
-    return destination ? setLibrary(await Library.restore(source, destination)) : false;
+    return destination ? setLibrary(await Library.restore(source, await safePath(destination))) : false;
   }, true);
   handler('open-image', async id => {
     const a = current().asset(id);
@@ -308,7 +347,7 @@ app.whenReady().then(async () => {
   }, true);
   try {
     const { path } = JSON.parse(await readFile(join(app.getPath('userData'), 'last-library.json'), 'utf8'));
-    await setLibrary(path);
+    await setLibrary(path).catch(e => { startupError = e.code === 'ENOENT' ? '未找到上次的素材库，请检查硬盘或手动打开原库' : message(e); });
   } catch (error) { if (error.code !== 'ENOENT') startupError = message(error); }
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 790, minHeight: 590,
