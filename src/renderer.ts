@@ -466,16 +466,24 @@ function field(name: string, label: string, text = '', multiline = false) {
   control.name = name; control.value = text; wrapper.append(control);
   return wrapper;
 }
-function ask(title: string, fields: HTMLElement[]) {
+let pendingDialog: Promise<Record<string,string> | undefined> | undefined;
+async function ask(title: string, fields: HTMLElement[]) {
+  // The browser queues the close event after removing the open attribute.
+  // Consume it before reusing the form for a different operation.
+  while (pendingDialog) await pendingDialog;
   $('formTitle').textContent = title; $('fields').replaceChildren(...fields);
   const first = $('fields').querySelector('input,textarea,select');
   first?.setAttribute('autofocus', '');
   form.returnValue = '';
   form.showModal();
-  return new Promise<Record<string, string> | undefined>(resolve => {
-    form.addEventListener('close', () => resolve(form.returnValue === 'ok'
-      ? Object.fromEntries(new FormData(form.querySelector('form')!)) : undefined), { once: true });
+  pendingDialog = new Promise<Record<string, string> | undefined>(resolve => {
+    form.addEventListener('close', () => {
+      pendingDialog = undefined;
+      resolve(form.returnValue === 'ok'
+      ? Object.fromEntries(new FormData(form.querySelector('form')!)) : undefined);
+    }, { once: true });
   });
+  return pendingDialog;
 }
 form.addEventListener('keydown', event => {
   if (event.key === 'Enter' && (event.isComposing || event.keyCode === 229)) event.preventDefault();
