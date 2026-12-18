@@ -11,6 +11,7 @@ $env:SHITU_SMOKE_PROFILE = Join-Path $root 'profile'
 New-Item -ItemType Directory -Path $root,$db,$env:SHITU_SMOKE_PROFILE | Out-Null
 $env:TEST_LIBRARY = $db
 function Invoke-Installer([string]$path,[string]$flags,[int]$expected=0) {
+  Write-Host "Run $path $flags (expect $expected)"
   $proc = Start-Process -FilePath $path -ArgumentList $flags -PassThru -Wait
   if ($proc.ExitCode -ne $expected) { throw "$path exited $($proc.ExitCode), expected $expected" }
 }
@@ -41,7 +42,16 @@ Test-Binary
 Test-Library
 $uninstall = (Get-Item "$dir/Uninstall *.exe").FullName
 Invoke-Installer $uninstall '/S'
-if (Test-Path $exe) { throw 'Uninstall did not complete' }
+# NSIS can relaunch its uninstaller in TEMP. The parent exits before cleanup.
+$deadline = [DateTime]::UtcNow.AddSeconds(60)
+while ((Test-Path $dir) -and [DateTime]::UtcNow -lt $deadline) {
+  Start-Sleep -Milliseconds 500
+}
+if (Test-Path $dir) {
+  Get-ChildItem -LiteralPath $dir -Force | Select-Object Name,Length
+  if ((Test-Path $exe) -or (Get-ChildItem -LiteralPath $dir -Force)) { throw 'Uninstall did not complete' }
+}
+Write-Host 'Uninstall removed the program. Verifying the library before reinstall.'
 Test-Library
 Invoke-Installer $setup "/S /D=$dir"
 Test-Binary
