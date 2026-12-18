@@ -393,3 +393,50 @@ test('backup directory unavailable, retry preserves successful import and prior 
   assert.equal(lib.protectionError,'');
   assert.equal((await Library.points(f.path)).length,2);
 });
+
+test('out of space during backup retains the imported object and the previous snapshot',async t=>{
+  const f=await fixture(t);
+  const lib=f.library;
+  const path=join(f.root,'测试.png');
+  await copyFile(sample,path);
+  const first=lib.lastPoint;
+  const fault=t.mock.method(lib,'saveObject',async()=>{throw Object.assign(new Error('injected'),{code:'ENOSPC'});});
+  assert.equal((await importPaths(lib,[path])).added,1);
+  assert.match(lib.protectionError,/空间不足/);
+  assert.deepEqual(await Library.points(f.path),[first]);
+  const hash=await digest(path);
+  assert.equal(await digest(lib.object(hash)),hash);
+  fault.mock.restore();
+  await lib.protect(true);
+  assert.equal(await digest(lib.historyObject(hash)),hash);
+  assert.equal(lib.protectionError,'');
+});
+
+test('abrupt process death before placement and before registration leaves exactly one complete record',async t=>{
+  const {spawn}=await import('node:child_process');
+  const {once}=await import('node:events');
+  const root=await mkdtemp(join(tmpdir(),'shitu-interrupt-'));
+  t.after(()=>rm(root,{recursive:true,force:true,maxRetries:3}));
+  const path=join(root,'收藏'), src=join(root,'原件.png');
+  await mkdir(path);
+  const initial=await Library.open(path,true);
+  await initial.close();
+  const entry=new URL('../app/library.js',import.meta.url).href;
+  for (const phase of ['place','finish']) {
+    await writeFile(src,Buffer.alloc(1024*1024,phase==='place'?3:4));
+    const hash=await digest(src);
+    const script=`import {Library} from ${JSON.stringify(entry)};
+      const lib=await Library.open(process.argv[1]);
+      lib.${phase}=()=>{process.exit(71)};
+      await lib.import([process.argv[2]],null,()=>{},()=>false)`;
+    const child=spawn(process.execPath,['--input-type=module','-e',script,path,src],{stdio:['ignore','ignore','inherit']});
+    assert.equal((await once(child,'exit'))[0],71);
+    const lib=await Library.open(path);
+    try {
+      assert.equal(await digest(lib.object(hash)),hash);
+      assert.equal(await digest(lib.historyObject(hash)),hash);
+      assert.equal(lib.issues().length,0);
+      assert.equal(lib.list().filter(r=>r.hash===hash).length,1);
+    } finally {await lib.close();}
+  }
+});
