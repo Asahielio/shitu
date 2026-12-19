@@ -220,25 +220,26 @@ try {
   await js("document.querySelector('.tile').click()");
   await until("document.querySelectorAll('.surface canvas').length===2");
   await js("document.querySelector('summary').click()");
-  await sleep(240);
-  assert.ok(await js("document.body.innerText.includes('设计 参考')"));
-  assert.ok(await js("(()=>{const r=$('backup').getBoundingClientRect();return document.elementFromPoint(r.x+5,r.y+5)===$('backup')})()"));
+  await until("document.body.innerText.includes('设计 参考')");
+  await until("(()=>{const r=$('backup').getBoundingClientRect();return document.elementFromPoint(r.x+5,r.y+5)===$('backup')})()");
   await js("document.querySelector('summary').click()");
   for(const [trigger,option] of [['.importPair summary','importDir'],['#moreActions summary','sendTrash']]) {
     await js('document.querySelector('+JSON.stringify(trigger)+').click()');
-    await sleep(260);
-    const [cx,cy]=await center('#'+option);
-    assert.equal(await js('document.elementFromPoint('+cx+','+cy+')?.id'),option);
+    // Do not reuse coordinates from an earlier animation frame. The batch bar
+    // and its popover can move independently while the first thumbnails paint.
+    const hit=`(()=>{const b=$('${option}'),r=b.getBoundingClientRect();
+      return b.closest('details').open && r.width>0 && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b;})()`;
+    await until(hit);
+    await until(`!$('${option}').closest('details').getAnimations({subtree:true}).some(a=>a.playState==='running') && ${hit}`);
+    assert.ok(await js(hit),option);
     await js('document.querySelector('+JSON.stringify(trigger)+').click()');
   }
   await click('preview');
   await until("$('dimensions').textContent.includes('16000')");
-  await sleep(430);
-  assert.ok(await js(inside));
+  await until("getComputedStyle(preview).opacity==='1' && "+inside);
   console.log('长图适应',await js("$('ratio').textContent"));
   await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:500,y:300,deltaX:0,deltaY:-250});
-  await sleep(200);
-  assert.ok(await js("parseFloat($('ratio').textContent)>4"));
+  await until("parseFloat($('ratio').textContent)>4");
   await click('actual');
   const before=await js("$('plane').getBoundingClientRect().left");
   for (const [type,x] of [['mousePressed',450],['mouseMoved',580],['mouseReleased',580]]) await send('Input.dispatchMouseEvent',{type,x,y:250,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1});
@@ -248,7 +249,7 @@ try {
   await click('smaller');assert.equal(await js("$('ratio').textContent"),'80%');
   await click('wide');await click('next');
   await until("$('dimensions').textContent.includes('8000')");
-  assert.ok(await js(inside));
+  await until(inside);
   // Device emulation returns before Chromium delivers the new viewport to
   // ResizeObserver. Require the new size, the expected fit and stable edges.
   async function fitAfterResize(width,height,deviceScaleFactor) {
@@ -275,8 +276,8 @@ try {
     assert.ok(await js(inside));
   }
   const checkToolbar=async()=>{
-    assert.ok(await js("preview.scrollWidth===preview.clientWidth && preview.scrollHeight===preview.clientHeight"));
-    assert.ok(await js("Array.from(preview.querySelectorAll('button')).filter(b=>b.offsetWidth).every(b=>{const r=b.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b})"));
+    await until("preview.scrollWidth===preview.clientWidth && preview.scrollHeight===preview.clientHeight");
+    await until("Array.from(preview.querySelectorAll('button')).filter(b=>b.offsetWidth).every(b=>{const r=b.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b})");
   };
   await checkToolbar();
   const hoverTips=async selector=>{
