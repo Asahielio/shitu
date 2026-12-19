@@ -35,6 +35,10 @@ const runningThumbs = new Map<string, Promise<Buffer | undefined>>();
 let dragRoot: string;
 let mediaTail = Promise.resolve();
 let mediaEpoch = 0;
+let libraryId = '';
+function checkEpoch(epoch: number) {
+  if (epoch !== mediaEpoch) throw new Error('素材库已切换，请重新选择');
+}
 let quitting = false;
 
 function enqueue(operation: () => any) {
@@ -55,7 +59,7 @@ function handler(name: string, action: (...args: any[]) => any, serialized = fal
     const run = async () => {
       try {
         const result = await action(...args);
-        if (['edit','collection','remove-collection','undo','repair'].includes(name)) await library?.protect();
+        if (['edit','collection','change-collection','remove-collection','undo','repair'].includes(name)) await library?.protect();
         return result;
       }
       catch (error) { throw new Error(message(error)); }
@@ -102,6 +106,7 @@ async function setLibrary(path: string, create = false, interactive = false) {
   let id;
   try { id = await remember(home(),next.root); }
   catch { discoveryError = '重装自动查找登记未完成，请记下库位置并检查权限'; }
+  libraryId = id || '';
   configFile = id ? join(app.getPath('userData'),'backup-'+id+'.json') : '';
   if(configFile) {
     try {
@@ -268,7 +273,7 @@ app.whenReady().then(async () => {
       return result.added ? '已存入「全部素材」' : '库中已有相同图片';
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, true);
-  handler('state', () => ({ startupError, discoveryError, autoScan, external:library?.external?.root,
+  handler('state', () => ({ libraryId:library && libraryId, recoveredWithoutFolder:library?.recoveredWithoutFolder, startupError, discoveryError, autoScan, external:library?.external?.root,
     externalError:library?.externalError,externalPoint:library?.externalPoint, root:library?.root, protectionError:library?.protectionError,
     lastPoint:library?.lastPoint, undoCount:library?.undoStack.length, issues: library?.issues().map(({ id, name, error }) => ({ id, name, error })) ?? [], name: library?.root.split(/[\\/]/).pop(), epoch: mediaEpoch, importing, ...library?.navigation() }));
   handler('choose-library', async (create) => {
@@ -295,9 +300,15 @@ app.whenReady().then(async () => {
     await atomicRecord(lastFile(),{closed:true});
   }, true);
   handler('browse', filters => library?.list(filters) ?? []);
-  handler('choose-import', async (folders, collection) => runImport(await pick(
-    [folders ? 'openDirectory' : 'openFile', 'multiSelections'], folders ? '导入文件夹' : '导入文件'), collection), true);
-  handler('drop-import', (paths, collection) => runImport(paths, collection), true);
+  handler('choose-import', async (folders, collection, epoch) => {
+    checkEpoch(epoch);
+    return runImport(await pick(
+      [folders ? 'openDirectory' : 'openFile', 'multiSelections'], folders ? '导入文件夹' : '导入文件'), collection);
+  }, true);
+  handler('drop-import', (paths, collection, epoch) => {
+    checkEpoch(epoch);
+    return runImport(paths, collection);
+  }, true);
   handler('retry', (batch, indexes) => {
     const task = retryBatch;
     if (!task || task.id !== batch || task.epoch !== mediaEpoch) throw new Error('请重新导入');
@@ -311,13 +322,23 @@ app.whenReady().then(async () => {
   }, true);
   handler('cancel-import', () => { cancelled = true; });
   handler('edit', async (ids, change, epoch) => {
-    if (epoch !== undefined && epoch !== mediaEpoch) throw new Error('素材库已切换，请重新选择');
+    checkEpoch(epoch);
     await current().checkOnline();
     current().edit(ids, change);
   }, true);
-  handler('collection', async name => { await current().checkOnline(); return current().collection(name); }, true);
-  handler('remove-collection', async id => { await current().checkOnline(); current().removeCollection(id); }, true);
-  handler('undo', async () => { await current().checkOnline(); return current().undo(); }, true);
+  function folderAction(name: string, operation: (lib: Library, ...args: any[]) => any) {
+    handler(name, async (epoch, ...args) => {
+      checkEpoch(epoch);
+      const lib = current();
+      await lib.checkOnline();
+      return operation(lib, ...args);
+    }, true);
+  }
+  folderAction('collection', (lib,name,parent,ids) => lib.collection(name,parent,ids));
+  folderAction('change-collection', (lib,id,change) => lib.changeCollection(id,change));
+  folderAction('dissolution', (lib,id) => lib.dissolution(id));
+  folderAction('remove-collection', (lib,id) => lib.removeCollection(id));
+  folderAction('undo', lib => lib.undo());
   handler('purge', async (ids, epoch) => {
     if (epoch !== mediaEpoch) throw new Error('素材库已切换，请重新选择');
     pendingDrag = undefined;

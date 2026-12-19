@@ -34,9 +34,9 @@ nav {grid-template-columns:minmax(0,1fr);gap:2px}
 nav button {position:relative;padding:9px 11px;font-size:13px;border-radius:7px}
 nav .glyph {margin-right:10px}
 nav button[aria-current=page]::after {content:'';position:absolute;left:0;top:23%;height:54%;width:3px;border-radius:2px;background:var(--mark)}
-#collections button::before {content:'';display:inline-block;vertical-align:-1px;margin:0 10px 0 1px;width:14px;height:10px;border:1.5px solid currentColor;border-radius:2px;clip-path:polygon(0 0,38% 0,55% 19%,100% 19%,100% 100%,0 100%);background:currentColor;opacity:.7}
-#collections button.dropTarget {background:var(--selected,#35432e);color:var(--selected-ink,var(--accent));box-shadow:inset 0 0 0 1px var(--mark);transform:translateX(4px)}
-#collections button.dropTarget::before {opacity:1;transform:rotate(-12deg)}
+#collections button .folderName::before {content:'';display:inline-block;vertical-align:-1px;margin:0 10px 0 1px;width:14px;height:10px;border:1.5px solid currentColor;border-radius:2px;clip-path:polygon(0 0,38% 0,55% 19%,100% 19%,100% 100%,0 100%);background:currentColor;opacity:.7}
+#collections button.dropTarget,#inbox.dropTarget {background:var(--selected,#35432e);color:var(--selected-ink,var(--accent));box-shadow:inset 0 0 0 1px var(--mark);transform:translateX(4px)}
+#collections button.dropTarget .folderName::before {opacity:1;transform:rotate(-12deg)}
 #groupGhost,.landingGhost {position:fixed;z-index:100;pointer-events:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:9px 15px;background:var(--panel);color:var(--text);border-radius:11px;border:1px solid var(--mark);box-shadow:0 7px 26px #0005;font-size:13px}
 .grouping,.grouping * {cursor:grabbing!important;user-select:none}
 .heading {padding:22px 22px 6px;gap:11px}
@@ -96,7 +96,51 @@ footer button {white-space:nowrap;padding:5px 8px}
 #cropBox [data-edge=ne] {top:-9px;right:-9px;cursor:nesw-resize}
 #cropBox [data-edge=sw] {bottom:-9px;left:-9px;cursor:nesw-resize}
 #cropBox [data-edge=se] {bottom:-9px;right:-9px;cursor:nwse-resize}
-#collections button {padding-right:39px}
+#collections button {display:flex;align-items:center;padding:0 7px 0 calc(3px + var(--depth) * 11px);min-height:35px;user-select:none}
+#collections .folderName {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+#collections button .folderName::before {margin:0 7px 0 0}
+.branchArrow {width:19px;height:30px;display:grid;place-items:center;flex:none}
+.branchArrow[data-part]::before {content:'';width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);opacity:.76}
+[aria-expanded=true] .branchArrow::before {transform:rotate(45deg)}
+#collections .groupTotal {position:static;transform:none;min-width:24px;text-align:right;padding-inline:3px}
+#collections [data-part=menu] {display:none;text-align:center;min-width:25px;padding:6px 2px}
+#collections button:focus-visible .groupTotal {display:none}
+#collections button:focus-visible [data-part=menu] {display:block}
+@media(hover:hover) and (pointer:fine){
+  body:not(.grouping) #collections button:hover [data-part=menu]{display:block}
+  body:not(.grouping) #collections button:hover .groupTotal{display:none}
+  #collections [data-part]:hover {color:var(--mark)}
+  #folderMenu button:hover {background:var(--quiet)}
+}
+@media(pointer:coarse){#collections button [data-part=menu]{display:block}}
+@media(min-width:991px){.workspace{grid-template-columns:clamp(196px,17vw,264px) minmax(0,1fr) auto}}
+@media(max-width:990px){
+  .workspace{grid-template-columns:176px minmax(0,1fr) auto}
+  #collections button {padding-left:calc(3px + var(--depth) * 7px)}
+}
+#folderMenu {position:fixed;inset:auto;width:186px;margin:0;padding:6px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 27px #0004;transform-origin:top left}
+#folderMenu:popover-open {display:grid}
+#folderMenu small {color:var(--muted);padding:7px 9px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-bottom:1px solid var(--line)}
+#folderMenu button {background:transparent;text-align:left;border:0;padding:9px 10px;font-size:13px}
+#folderMenu button:last-child {color:var(--muted)}
+#title {display:flex;align-items:center;gap:6px;overflow:auto;scrollbar-width:none;min-width:0}
+#title b,#title button {font-size:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;flex:none}
+#title b {font-weight:640}
+#title i,#title button {font-style:normal;color:var(--muted);font-size:16px;font-weight:450;padding:2px 3px}
+#descendants {font-size:12px;white-space:nowrap;background:var(--quiet)}
+#descendants[aria-pressed=true]{color:var(--selected-ink,var(--accent));background:var(--selected,#35432e)}
+#descendants[aria-pressed=true]::before{content:'✓  '}
+.childLinks {display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+.childLinks button {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px}
+#fields .folderPicker {width:min(415px,70vw);padding:5px;border-radius:8px}
+.folderPicker option {padding:6px 9px;border-radius:4px}
+#fields .newAndAdd {display:flex;align-items:center;cursor:pointer}
+.pickerPath {font-size:12px;color:var(--muted);max-height:64px;overflow:auto}
+@media(prefers-reduced-motion:no-preference) {
+  #folderMenu {transition:opacity 115ms var(--enter),transform 135ms var(--enter),display 135ms allow-discrete,overlay 135ms allow-discrete}
+  #folderMenu:not(:popover-open) {opacity:0;transform:scale(.965)}
+  @starting-style {#folderMenu:popover-open {opacity:0;transform:scale(.965)}}
+}
 .groupTotal {position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:11px;font-variant-numeric:tabular-nums;opacity:.78}
 .groupTotal::before {content:attr(data-count)}
 

@@ -129,6 +129,71 @@ try {
   assert.equal(await js("$('status').textContent"),'已导入 2 项');
   await js("notice('')");
   await screenshot('workspace');
+  // Exercise the actual folder UI, then restore the two original fixtures.
+  const byName=name=>js("state.collections.find(c=>c.name==="+JSON.stringify(name)+")?.id");
+  const folderSel=id=>'[data-group="'+id+'"]';
+  const menuItem=async (id,action)=>{
+    await js("document.querySelector("+JSON.stringify(folderSel(id))+
+      ").dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))");
+    await until("$('folderMenu').matches(':popover-open')");
+    await js("Array.from($('folderMenu').querySelectorAll('button')).find(b=>b.textContent==="+JSON.stringify(action)+").click()");
+  };
+  const submit=async name=>{
+    await until("form.open");
+    if(name) await js("form.querySelector('[name=name]').value="+JSON.stringify(name));
+    await js("form.querySelector('.primary').click()");
+    await until("!form.open");
+  };
+  await menuItem(origin,'新建子文件夹');
+  await submit('包装');
+  await until("$('title').title==='设计收藏 › 包装'");
+  const pack=await byName('包装');
+  await menuItem(pack,'新建子文件夹');
+  await submit('茶饮');
+  await until("$('title').title==='设计收藏 › 包装 › 茶饮'");
+  const tea=await byName('茶饮');
+  await group('#inbox',1);
+  await drag(folderSel(tea));
+  await until("inbox && !rows.length && state.counts.inboxCount===0 && $('empty').innerText.includes('都整理好了')");
+  await group(source,1);
+  await click('descendants');
+  await until('descendants && rows.length===2');
+  await screenshot('folders');
+  await click('undo');
+  await until('state.counts.inboxCount===1 && rows.length===1');
+  await group('#inbox',1);
+  await js("document.querySelector('.tile').click()");
+  await click('move');
+  await until("form.open && !!form.querySelector('.folderPicker')");
+  assert.ok(await js("form.querySelector('option').textContent.includes('最近')"));
+  await js("(()=>{const s=form.querySelector('[name=search]');s.value='包装 茶饮';s.dispatchEvent(new Event('input'))})()");
+  assert.equal(await js("form.querySelector('.folderPicker').length"),1);
+  await submit();
+  await until("inbox && rows.length===0");
+  await menuItem(tea,'解散文件夹');
+  await until("form.open && $('fields').innerText.includes('1 项将回到待分类')");
+  await submit();
+  await until('rows.length===1');
+  await click('undo');
+  await until('rows.length===0');
+  await click('undo');
+  await until('rows.length===1');
+  const [fx,fy]=await center(folderSel(pack)), [dx,dy]=await center(target);
+  await mouse('mousePressed',fx,fy,{buttons:1});
+  await mouse('mouseMoved',fx+10,fy,{buttons:1});
+  await mouse('mouseMoved',dx,dy,{buttons:1});
+  await mouse('mouseReleased',dx,dy,{buttons:0});
+  await until("folders.label("+JSON.stringify(tea)+")==='灵感参考 › 包装 › 茶饮'");
+  await click('undo');
+  await until("folders.label("+JSON.stringify(tea)+")==='设计收藏 › 包装 › 茶饮'");
+  await click('undo');
+  await until('state.collections.length===3');
+  await click('undo');
+  await until('state.collections.length===2');
+  assert.equal(await js("api.collection(state.epoch-1,'错库',null,[]).then(()=>false,()=>true)"),true);
+  await group('#all',2);
+  console.log('通过：三级目录、路径搜索、最近目标、待分类、父级汇总、解散、整树拖放、撤销、旧请求拦截');
+
   await group(source,1);
   await drag(source);
   await drag(target,true);
@@ -321,6 +386,31 @@ try {
   assert.equal(await js("getComputedStyle($('snip'),'::after').transitionDuration"),'0s');
 
   assert.ok((await readFile(stored)).equals(await readFile(src)));
+  // Drop two native File objects onto the inbox while a real folder is active.
+  const incoming=[join(root,'一.png'),join(root,'二.png')];
+  await writeFile(incoming[0],fixture(400,200));
+  await writeFile(incoming[1],fixture(600,200));
+  await group(source,1);
+  const inputNode=(await send('Runtime.evaluate',{expression:"Object.assign(document.createElement('input'),{type:'file',multiple:true})"})).result.result.objectId;
+  await send('DOM.setFileInputFiles',{objectId:inputNode,files:incoming});
+  const dropResult=await send('Runtime.callFunctionOn',{objectId:inputNode,
+    functionDeclaration:`function(){const data=new DataTransfer();for(const f of this.files)data.items.add(f);
+      document.getElementById('inbox').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));return data.files.length;}`,
+    returnByValue:true});
+  assert.equal(dropResult.result.result.value,2);
+  await until('!busy && state.counts.inboxCount===4 && rows.length===1');
+  await group('#inbox',4);
+  await js("document.querySelector('.tile').click()");
+  const nextItem=await js('rows[1].id');
+  await click('move');
+  await until("form.open && !!form.querySelector('.newAndAdd')");
+  await js("form.querySelector('.newAndAdd input').click()");
+  await submit('新建并加入');
+  await until("inbox && rows.length===3 && selected.size===1");
+  assert.equal(await js('[...selected][0]'),nextItem);
+  await click('undo');
+  await until("rows.length===4 && state.collections.length===2");
+  console.log('通过：外部文件拖入待分类、连续选中、新建并加入、单步撤销');
   await click('autoBackup');
   await until("$('formDialog').open && $('fields').querySelector('select')?.value==='choose'");
   await js("document.querySelector('#formDialog button').click()");

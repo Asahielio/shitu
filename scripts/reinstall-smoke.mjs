@@ -92,6 +92,11 @@ async function launch(mode) {
       assert.equal(await evaluate("api.findLibraries().then(p=>p.length)"),1);
     } else {
       assert.ok(await evaluate("state.name==='收藏' && !state.discoveryError && !state.protectionError && rows.length===1 && rows[0].note==='保留' && rows[0].tags.includes('靛蓝') && $('collections').innerText.includes('参考') && !!document.querySelector('.tile .surface img,.tile .surface canvas')"));
+      if(mode==='before') {
+        await evaluate("api.collection(state.epoch,'下级',state.collections.find(c=>c.name==='参考').id,[rows[0].id])");
+        await evaluate('refresh().then(()=>true)');
+      }
+      assert.ok(await evaluate("state.counts.inboxCount===0 && state.collections.some(c=>c.name==='下级' && c.total===1 && folders.label(c.id)==='参考 › 下级')"));
       if(mode==='after') {
         assert.ok(await evaluate("state.startupError.includes('自动找回')"));
         await evaluate("api.closeLibrary().then(()=>true)");

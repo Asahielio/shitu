@@ -103,12 +103,14 @@ test('version 1 opens through a real migration and snapshots the original databa
   const original = join(f.root, '旧版.png');
   await copyFile(sample, original);
   await importPaths(f.library, [original]);
-  f.library.db.exec('ALTER TABLE asset DROP COLUMN source_mtime; PRAGMA user_version=1;');
+  f.library.db.exec(`DROP TABLE collection; DROP INDEX by_group;
+    CREATE TABLE collection (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+    ALTER TABLE asset DROP COLUMN source_mtime; PRAGMA user_version=1;`);
   await f.reopen();
-  assert.equal(f.library.db.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.equal(f.library.db.prepare('PRAGMA user_version').get().user_version, 3);
   assert.equal(f.library.list()[0].name, '旧版.png');
-  const snap = (await readdir(f.path)).find(a => a.startsWith('before-v2'));
-  const old = new DatabaseSync(join(f.path, snap), { readOnly: true });
+  const snap = (await readdir(f.path)).find(a => a.startsWith('升级前备份-'));
+  const old = new DatabaseSync(join(f.path, snap, "before-v3.sqlite"), { readOnly: true });
   try { assert.equal(old.prepare('PRAGMA user_version').get().user_version, 1); } finally { old.close(); }
 });
 

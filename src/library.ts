@@ -1,7 +1,7 @@
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, extname, join, relative, isAbsolute, sep } from 'node:path';
 import { hostname } from 'node:os';
@@ -9,7 +9,8 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const filename = 'library.sqlite';
-const format = 2;
+const format = 3;
+const readableFormats = [1,2,format];
 const applicationId = 0x53484954;
 const hashPattern = /^[a-f0-9]{64}$/;
 const uid = () => randomUUID();
@@ -99,11 +100,80 @@ function transaction(db: DatabaseSync, operation: () => any) {
   }
 }
 
+const folderTable = `CREATE TABLE collection (
+  id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+  parent_id TEXT REFERENCES collection(id) ON DELETE RESTRICT,
+  CHECK (parent_id IS NULL OR parent_id <> id)
+);`;
+const folderIndexes = `
+CREATE UNIQUE INDEX root_name ON collection(name) WHERE parent_id IS NULL;
+CREATE UNIQUE INDEX sibling_name ON collection(parent_id,name) WHERE parent_id IS NOT NULL;
+CREATE INDEX by_parent ON collection(parent_id);
+CREATE INDEX by_group ON membership(collection,asset);`;
+const unfiled = 'NOT EXISTS (SELECT 1 FROM membership m WHERE m.asset=a.id)';
+const subtree = `WITH RECURSIVE scope(id) AS (
+  SELECT id FROM collection WHERE id=?
+  UNION SELECT c.id FROM collection c JOIN scope s ON c.parent_id=s.id
+)`;
+const maxDepth = 32;
+
+function checkTree(db: DatabaseSync) {
+  const row = db.prepare(`WITH RECURSIVE tree(id,depth) AS (
+    SELECT id,1 FROM collection WHERE parent_id IS NULL
+    UNION ALL SELECT c.id,t.depth+1 FROM tree t JOIN collection c ON c.parent_id=t.id WHERE t.depth<?
+  ) SELECT count(*) n,(SELECT count(*) FROM collection) total FROM tree`).get(maxDepth);
+  if (row.n !== row.total) throw new Error('不能移到自身或子文件夹内，文件夹最多 32 层');
+}
+
+// Read each relation in stable order without materialising a second library in memory.
+// A foreign_key_check alone cannot detect a cascading deletion of every membership.
+function migrationDigest(db: DatabaseSync, version: number) {
+  const hash = createHash('sha256');
+  for (const sql of [
+    'SELECT id,name FROM collection ORDER BY id',
+    'SELECT * FROM membership ORDER BY asset,collection',
+    'SELECT * FROM tag ORDER BY asset,norm',
+    'SELECT * FROM job ORDER BY id',
+    'SELECT id,hash,name,original,type,bytes,added,note,trashed' + (version===2?',source_mtime':'') + ' FROM asset ORDER BY id',
+  ]) {
+    hash.update(sql);
+    for (const row of db.prepare(sql).iterate()) hash.update(JSON.stringify(row)+'\n');
+  }
+  return hash.digest('hex');
+}
+
+function upgrade(db: DatabaseSync, version: number) {
+  // The writer lock is held and this connection is not yet exposed to the app.
+  db.exec('PRAGMA foreign_keys=OFF');
+  try {
+    transaction(db, () => {
+      const before = migrationDigest(db, version);
+      if (version===1) db.exec('ALTER TABLE asset ADD COLUMN source_mtime INTEGER');
+      db.exec(folderTable.replace('CREATE TABLE collection ', 'CREATE TABLE new_collection ') + `
+        INSERT INTO new_collection(id,name) SELECT id,name FROM collection;
+        DROP TABLE collection;
+        ALTER TABLE new_collection RENAME TO collection;
+      ` + folderIndexes);
+      checkDb(db);
+      checkTree(db);
+      if (!db.prepare("SELECT 1 FROM pragma_foreign_key_list('membership') WHERE \"table\"='collection' AND \"from\"='collection' AND \"to\"='id' AND on_delete='CASCADE'").get()
+          || db.prepare('SELECT 1 FROM collection WHERE parent_id IS NOT NULL').get()
+          || before !== migrationDigest(db, version))
+        throw new Error('升级前后素材或归属不一致，已中止升级');
+      db.exec('PRAGMA user_version=3');
+    });
+  } finally {
+    db.exec('PRAGMA foreign_keys=ON');
+    if (!db.prepare('PRAGMA foreign_keys').get().foreign_keys) throw new Error('无法启用图库完整性保护');
+  }
+}
+
 const schema = `
 CREATE TABLE asset (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, original TEXT NOT NULL,
   type TEXT NOT NULL, bytes INTEGER NOT NULL, added INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '', trashed INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE collection (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+${folderTable}
 CREATE TABLE membership (asset TEXT REFERENCES asset(id), collection TEXT REFERENCES collection(id) ON DELETE CASCADE, PRIMARY KEY(asset, collection));
+${folderIndexes}
 CREATE TABLE tag (asset TEXT REFERENCES asset(id), value TEXT NOT NULL, norm TEXT NOT NULL, PRIMARY KEY(asset, norm));
 CREATE TABLE job (id TEXT PRIMARY KEY, name TEXT NOT NULL, collection TEXT, phase TEXT NOT NULL, hash TEXT, bytes INTEGER, error TEXT);
 `;
@@ -175,6 +245,7 @@ export class Library {
   externalError = '';
   externalPoint = '';
   externalChanges = -1;
+  recoveredWithoutFolder = 0;
   protectionError = '';
   lastPoint = '';
   savedChanges = -1;
@@ -211,14 +282,25 @@ export class Library {
         const identity = db.prepare('PRAGMA application_id').get().application_id;
         const version = Number(db.prepare('PRAGMA user_version').get().user_version);
         if (identity !== applicationId || version < 1 || version > format) throw new Error('不支持此素材库版本');
-        if (version === 1) {
+        if (version < format) {
           const before = new Library(root,db,unlock);
           before.identity = await before.fileIdentity();
-          await before.protect(true);
-          if (before.protectionError) throw new Error('升级前自动备份失败，保留旧版库。' + before.protectionError);
-          await sqliteBackup(db, join(root, `before-v2-${uid()}.sqlite`));
-          transaction(db, () => db.exec('ALTER TABLE asset ADD COLUMN source_mtime INTEGER; PRAGMA user_version=2;'));
+          try {
+            // A standalone, old-format backup, independent of the rolling 20 points.
+            // Keep the task journal separately too. The original staging area stays intact.
+            const disk = await statfs(root);
+            const originals = Number(db.prepare('SELECT coalesce(sum(bytes),0) n FROM asset').get().n);
+            const dbSize = (await stat(join(root,filename))).size;
+            if (disk.bavail*disk.bsize < originals+2*dbSize) throw new Error('磁盘空间不足');
+            const snapshot = await before.backup(root, false, '', true);
+            await sqliteBackup(db, join(snapshot, 'before-v3.sqlite'));
+            await before.checkOnline();
+          } catch (error) {
+            throw new Error('升级前备份未完成，旧库保留。请检查可用空间与原件。' + message(error));
+          }
+          upgrade(db, version);
         }
+        checkTree(db);
       }
       db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;');
       await ensureFolder(join(root, 'objects'));
@@ -268,8 +350,10 @@ export class Library {
       const id = existing?.id ?? uid();
       if (!existing) this.db.prepare('INSERT INTO asset(id,hash,name,original,type,bytes,added,source_mtime) VALUES(?,?,?,?,?,?,?,?)')
         .run(id, job.hash, job.name, job.name, extname(job.name).slice(1).toLowerCase(), job.bytes, Date.now(), mtime);
-      if (!existing?.trashed && job.collection) this.db.prepare(
-        'INSERT OR IGNORE INTO membership SELECT ?,id FROM collection WHERE id=?').run(id, job.collection);
+      if (!existing?.trashed && job.collection) {
+        this.folder(job.collection);
+        this.db.prepare('INSERT OR IGNORE INTO membership(asset,collection) VALUES(?,?)').run(id, job.collection);
+      }
       this.db.prepare("UPDATE job SET phase='done',error=NULL WHERE id=?").run(job.id);
       return existing ? (existing.trashed ? 'trashed' : 'duplicate') : 'added';
     });
@@ -293,13 +377,22 @@ export class Library {
     }
   }
 
+  finishRecovered(job: any) {
+    // Legacy import tasks could outlive a removed destination. Keep the original
+    // available and surface the missing destination without blocking library open.
+    if (job.collection && !this.db.prepare('SELECT 1 FROM collection WHERE id=?').get(job.collection)) {
+      this.finish({...job,collection:null});
+      this.recoveredWithoutFolder++;
+    } else this.finish(job);
+  }
+
   async recover() {
     for (const job of this.db.prepare("SELECT * FROM job WHERE phase IN ('copying','ready')").all()) {
       if (!/^[0-9a-f-]{36}$/i.test(String(job.id))) throw new Error('无效的任务标识');
       if (job.phase === 'ready') {
         try {
           await this.place(job);
-          this.finish(job);
+          this.finishRecovered(job);
         } catch (error) {
           await this.checkOnline();
           if (!(error instanceof OriginalError) && !['ENOENT','EACCES','EPERM','EBUSY'].includes(error.code)) throw error;
@@ -343,7 +436,7 @@ export class Library {
       await rename(stage, target);
       const related = this.db.prepare("SELECT * FROM job WHERE hash=? AND phase='needs-repair'").all(hash);
       for (const row of related) {
-        this.finish(row);
+        this.finishRecovered(row);
         if (jobId.test(String(row.id))) await rm(join(this.root, 'staging', String(row.id)), { force: true });
       }
     } finally { await rm(stage, { force: true }); }
@@ -351,6 +444,7 @@ export class Library {
 
   async import(paths: string[], collection: string | null, progress: (update: any) => void, stopped: () => boolean) {
     await this.checkOnline();
+    if (collection) this.folder(collection);
     const result = { added: 0, duplicate: 0, trashed: 0, cancelled: false, failures: [] as any[] };
     try { return await this.importBatch(paths, collection, progress, stopped, result); }
     finally { await this.protect(); }
@@ -410,10 +504,19 @@ export class Library {
     return result;
   }
 
-  list({ query = '', collection = '', trash = false, type = '', since = '' } = {}) {
+  list({ query = '', collection = '', trash = false, type = '', since = '', inbox = false, descendants = false } = {}) {
     const clauses = ['a.trashed=?'];
     const params: any[] = [Number(trash)];
-    if (collection) { clauses.push('EXISTS(SELECT 1 FROM membership m WHERE m.asset=a.id AND m.collection=?)'); params.push(collection); }
+    if (inbox) {
+      if (trash || collection) throw new Error('请重新选择浏览范围');
+      clauses.push(unfiled);
+    }
+    if (collection) {
+      clauses.push(descendants
+        ? `a.id IN (${subtree} SELECT m.asset FROM scope s JOIN membership m ON m.collection=s.id)`
+        : 'EXISTS(SELECT 1 FROM membership m WHERE m.asset=a.id AND m.collection=?)');
+      params.push(collection);
+    }
     if (type) { clauses.push('a.type=?'); params.push(type); }
     if (since !== '' && Number.isFinite(since)) { clauses.push('a.added>=?'); params.push(since); }
     for (const term of fold(query).trim().split(/\s+/).filter(Boolean).slice(0, 20)) {
@@ -425,7 +528,11 @@ export class Library {
   }
 
   navigation() {
-    return { collections: this.db.prepare(`SELECT c.id,c.name,count(a.id) AS total
+    return {
+      counts: this.db.prepare(`SELECT count(*) FILTER(WHERE trashed=0) AS allCount,
+        count(*) FILTER(WHERE trashed=1) AS trashCount,
+        count(*) FILTER(WHERE trashed=0 AND ${unfiled}) AS inboxCount FROM asset a`).get(),
+      collections: this.db.prepare(`SELECT c.id,c.name,c.parent_id AS parent,count(a.id) AS total
       FROM collection c LEFT JOIN membership m ON c.id=m.collection
       LEFT JOIN asset a ON m.asset=a.id AND a.trashed=0
       GROUP BY c.id ORDER BY c.name`).all(),
@@ -433,27 +540,102 @@ export class Library {
       tags: this.db.prepare('SELECT min(value) value FROM tag GROUP BY norm ORDER BY norm').all().map(a => a.value) };
   }
 
-  collection(name: string) {
-    name = name.trim().slice(0, 150);
-    if (!name) throw new Error('请输入分组名称');
+  folder(id: string) {
+    const item = this.db.prepare('SELECT id,name,parent_id AS parent FROM collection WHERE id=?').get(id);
+    if (!item) throw new Error('文件夹已不存在，请重新选择位置或导入待分类');
+    return item;
+  }
+
+  folderName(name: string) {
+    const value = name.trim();
+    if (!value || value.length > 150) throw new Error('文件夹名称需要 1 到 150 个字符');
+    return value;
+  }
+
+  collection(name: string, parent: string | null = null, ids: string[] = []) {
     const id = uid();
-    this.db.prepare('INSERT INTO collection VALUES(?,?)').run(id, name);
-    this.undoAction = () => this.db.prepare('DELETE FROM collection WHERE id=?').run(id);
+    const initial = new Set(ids);
+    transaction(this.db, () => {
+      if (parent) this.folder(parent);
+      this.db.prepare('INSERT INTO collection(id,name,parent_id) VALUES(?,?,?)').run(id,this.folderName(name),parent);
+      checkTree(this.db);
+      const insert = this.db.prepare('INSERT INTO membership(asset,collection) VALUES(?,?)');
+      for (const asset of initial) {
+        if (this.asset(asset).trashed) throw new Error('请先从回收站恢复');
+        insert.run(asset,id);
+      }
+    });
+    this.undoAction = () => {
+      const current = this.db.prepare('SELECT asset FROM membership WHERE collection=?').all(id);
+      if (this.db.prepare("SELECT 1 FROM job WHERE collection=? AND phase IN ('ready','copying')").get(id) ||
+          current.length!==initial.size || current.some(row => !initial.has(String(row.asset))) ||
+          this.db.prepare('SELECT 1 FROM collection WHERE parent_id=?').get(id))
+        throw new Error('文件夹有后续新增内容，请先整理，再解散文件夹');
+      this.db.prepare('DELETE FROM collection WHERE id=?').run(id);
+    };
     return id;
   }
 
-  removeCollection(id: string) {
-    const row = this.db.prepare('SELECT * FROM collection WHERE id=?').get(id);
-    if (!row) return;
-    const members = this.db.prepare('SELECT asset FROM membership WHERE collection=?').all(id);
-    this.db.prepare('DELETE FROM collection WHERE id=?').run(id);
-    this.undoAction = () => {
-      this.db.prepare('INSERT INTO collection VALUES(?,?)').run(id, row.name);
-      for (const member of members) this.db.prepare('INSERT INTO membership VALUES(?,?)').run(member.asset, id);
+  changeCollection(id: string, change: {name?: string, parent?: string | null}) {
+    const old = this.folder(id);
+    const parent = change.parent === undefined ? old.parent : change.parent;
+    const name = change.name === undefined ? old.name : this.folderName(change.name);
+    if (parent===old.parent && name===old.name) return false;
+    const update = (label, target) => {
+      if (target) this.folder(target);
+      if (target===id) throw new Error('不能移到自身或子文件夹内');
+      this.db.prepare('UPDATE collection SET name=?,parent_id=? WHERE id=?').run(label,target,id);
+      checkTree(this.db);
     };
+    transaction(this.db, () => update(name,parent));
+    this.undoAction = () => update(old.name,old.parent);
+    return true;
+  }
+
+  dissolution(id: string) {
+    const row = this.folder(id);
+    if (this.db.prepare("SELECT 1 FROM job WHERE collection=? AND phase IN ('ready','copying')").get(id))
+      throw new Error('文件夹中还有未完成的导入任务，请先完成导入');
+    const children = this.db.prepare('SELECT id FROM collection WHERE parent_id=? ORDER BY id').all(id);
+    const conflict = this.db.prepare(`SELECT a.name FROM collection a JOIN collection b ON b.name=a.name
+      WHERE a.parent_id=? AND b.parent_id IS ? AND b.id<>?`).get(id,row.parent,id);
+    if (conflict) throw new Error('上一级已有「'+conflict.name+'」，请先改名或移动同名文件夹');
+    const {n} = this.db.prepare(`SELECT count(*) n FROM membership m JOIN asset a ON a.id=m.asset
+      WHERE m.collection=? AND a.trashed=0 AND NOT EXISTS
+      (SELECT 1 FROM membership other WHERE other.asset=m.asset AND other.collection<>?)`).get(id,id);
+    return {row,children,unfiled:n};
+  }
+
+  removeCollection(id: string) {
+    const {row,children,unfiled} = this.dissolution(id);
+    const members = this.db.prepare('SELECT asset FROM membership WHERE collection=?').all(id);
+    // Temporarily free the name in case a child has the same name as its parent.
+    const rename = this.db.prepare('UPDATE collection SET name=? WHERE id=?');
+    const move = this.db.prepare('UPDATE collection SET parent_id=? WHERE id=?');
+    transaction(this.db, () => {
+      rename.run(uid(),id);
+      for (const child of children) move.run(row.parent,child.id);
+      this.db.prepare('DELETE FROM collection WHERE id=?').run(id);
+      checkTree(this.db);
+    });
+    this.undoAction = () => {
+      this.db.prepare('INSERT INTO collection(id,name,parent_id) VALUES(?,?,?)').run(id,uid(),row.parent);
+      for (const child of children) {
+        if (this.folder(String(child.id)).parent!==row.parent) throw new Error('子文件夹位置已改变，无法撤销');
+        move.run(id,child.id);
+      }
+      rename.run(row.name,id);
+      const insert = this.db.prepare('INSERT INTO membership(asset,collection) VALUES(?,?)');
+      for (const member of members) insert.run(member.asset,id);
+      checkTree(this.db);
+    };
+    return unfiled;
   }
 
   edit(ids: string[], change: any) {
+    if (change.collection) this.folder(change.collection);
+    if (change.unlink) this.folder(change.unlink);
+    if (change.collection && change.collection===change.unlink) return;
     const previous: any[] = [];
     transaction(this.db, () => {
       for (const id of new Set(ids)) {
@@ -625,7 +807,7 @@ export class Library {
     for (const [i, point] of points.entries()) {
       const folder = join(dir, point);
       const manifest = JSON.parse(await readFile(join(folder, 'shitu-backup.json'), 'utf8'));
-      if (!manifest.automatic || ![1,format].includes(manifest.format) || !Array.isArray(manifest.objects) ||
+      if (!manifest.automatic || !readableFormats.includes(manifest.format) || !Array.isArray(manifest.objects) ||
           (await readdir(folder)).length !== 2 || await digest(join(folder,filename)) !== manifest.databaseHash)
         throw new Error('历史记录异常，已停止清理旧版本');
       const snapshot = new DatabaseSync(join(folder,filename),{readOnly:true,allowExtension:false});
@@ -742,10 +924,10 @@ export class Library {
     await this.protect(true);
   }
 
-  async backup(destination: string, automatic = false, previous = '') {
+  async backup(destination: string, automatic = false, previous = '', upgrading = false) {
     await this.checkOnline();
-    if (!automatic) await safeDestination(destination);
-    const target = join(destination, automatic ? String(Math.max(Date.now(), Number(previous.slice(0,13))+1)) + '-' + uid() : `拾图备份-${uid()}`);
+    if (!automatic && !(upgrading && destination === this.root)) await safeDestination(destination);
+    const target = join(destination, automatic ? String(Math.max(Date.now(), Number(previous.slice(0,13))+1)) + '-' + uid() : upgrading ? `升级前备份-${uid()}` : `拾图备份-${uid()}`);
     const stage = target + '.partial';
     await mkdir(stage);
     try {
@@ -783,7 +965,7 @@ export class Library {
 
   static async restore(source: string, destination: string) {
     const manifest = JSON.parse(await readFile(join(source, 'shitu-backup.json'), 'utf8'));
-    if (![1, format].includes(manifest.format) || !Array.isArray(manifest.objects)) throw new Error('不支持此备份版本');
+    if (!readableFormats.includes(manifest.format) || !Array.isArray(manifest.objects)) throw new Error('不支持此备份版本');
     await safeDestination(destination);
     if (manifest.automatic && (basename(dirname(source)) !== historyName || !generation.test(basename(source))))
       throw new Error('恢复点必须和本地备份原件放在一起');
@@ -798,6 +980,7 @@ export class Library {
       try {
         db.exec('PRAGMA trusted_schema=OFF');
         checkDb(db);
+        if (manifest.format===format) checkTree(db);
         if (db.prepare('PRAGMA application_id').get().application_id !== applicationId ||
             db.prepare('PRAGMA user_version').get().user_version !== manifest.format ||
             JSON.stringify(db.prepare('SELECT hash,bytes FROM asset ORDER BY hash').all()) !== JSON.stringify(manifest.objects)) {

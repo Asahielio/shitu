@@ -4,6 +4,8 @@ let state: any = {};
 let rows: any[] = [];
 let collection = '';
 let trash = false;
+let inbox = false;
+let descendants = false;
 let selected = new Set<string>();
 let active = -1;
 let anchor = -1;
@@ -29,7 +31,7 @@ function node(tag: string, text = '') {
   element.textContent = text;
   return element;
 }
-function button(text: string, action: () => void) {
+function button(text: string, action: (event: MouseEvent) => void) {
   const element = node('button', text);
   element.onclick = action;
   return element;
@@ -87,7 +89,8 @@ function renderImage(item: any, mode: string, surface: HTMLElement) {
   image.src = media(mode, item.id);
 }
 
-function switchView(id: string, deleted: boolean, query = '') {
+function switchView(id: string, deleted: boolean, query = '', unfiled = false) {
+  inbox = unfiled; descendants = false;
   collection = id; trash = deleted; selected.clear(); active = anchor = -1;
   ($('query') as HTMLInputElement).value = query;
   viewport.scrollTop = 0;
@@ -101,25 +104,22 @@ function sidebar() {
   $('libraryName').hidden = !state.name;
   $('libraryName').textContent = $('libraryName').title = state.name || '';
   $('tagTitle').hidden = !state.tags?.length;
-  currentPage($('all'), !trash && !collection);
+  currentPage($('all'), !trash && !collection && !inbox);
+  currentPage($('inbox'), inbox);
   currentPage($('trash'), trash);
-  const items = (state.collections ?? []).map(entry => {
-    const b = button(entry.name, () => switchView(entry.id, false));
-    b.dataset.group = entry.id;
-    b.dataset.total = String(entry.total);
-    b.title = entry.name;
-    const total = node('span'); total.className = 'groupTotal'; total.dataset.count = String(entry.total); b.append(total);
-    currentPage(b, collection === entry.id && !trash);
-    return b;
-  });
-  $('collections').replaceChildren(...items);
+  for (const id of ['all','inbox','trash']) {
+    const el = $(id);
+    const badge = el.querySelector('span') || node('span');
+    badge.className = 'groupTotal';
+    badge.dataset.count = String(state.counts?.[id+'Count'] ?? 0);
+    el.append(badge);
+  }
+  folders.sync();
   $('tags').replaceChildren(...(state.tags ?? []).map(tag => button(tag, () => switchView('', false, tag))));
   const old = value('type');
   const type = $('type') as HTMLSelectElement;
   type.replaceChildren(new Option('全部格式', ''), ...(state.types ?? []).map(t => new Option(formatLabel(t), t)));
   type.value = (state.types ?? []).includes(old) ? old : '';
-  $('title').textContent = trash ? '回收站' : state.collections?.find(a => a.id === collection)?.name ?? '全部素材';
-  $('removeCollection').hidden = !collection || trash;
   $('inspector').hidden = !state.name || $('inspect').getAttribute('aria-pressed') === 'false';
   document.querySelectorAll('[data-library]').forEach((el: HTMLButtonElement) => { el.disabled = !state.name; });
 }
@@ -131,11 +131,13 @@ async function refresh() {
   if (ticket !== queryGeneration) return;
   if (snapshot.epoch !== state.epoch) {
     if (state.epoch === undefined && snapshot.startupError) notice(snapshot.startupError);
-    selected.clear(); collection = ''; active = anchor = -1; trash = false;
+    selected.clear(); collection = ''; active = anchor = -1; trash = inbox = descendants = false;
     lastFailures = []; lastBatch = ''; $('failed').hidden = true;
     finishGroupDrag();
     dragKey = dragPending = dragToken = '';
   }
+  if (snapshot.recoveredWithoutFolder && (snapshot.epoch!==state.epoch || snapshot.recoveredWithoutFolder!==state.recoveredWithoutFolder))
+    notice(snapshot.recoveredWithoutFolder+' 项导入的原文件夹已移除，已保留素材。请检查「待分类」或原有归属。');
   state = snapshot;
   $('warning').hidden = !state.externalError && !state.protectionError && !state.discoveryError;
   $('warning').textContent = state.externalError ? '异盘备份异常' : state.protectionError ? '备份异常' : '自动查找异常';
@@ -159,7 +161,7 @@ async function refresh() {
   issues.textContent = `${state.issues?.length ?? 0} 项待修复`;
   const dateValue = value('since');
   const since = dateValue ? new Date(dateValue + 'T00:00:00').getTime() : '';
-  const result = await api.browse({ query: value('query'), collection, trash, type: value('type'), since });
+  const result = await api.browse({ query: value('query'), collection, trash, inbox, descendants, type: value('type'), since });
   if (ticket !== queryGeneration) return;
   rows = result;
   if (preview.open) {
@@ -185,7 +187,9 @@ async function refresh() {
     empty.append(logo, open, button('新建库', () => $('new').click()));
   } else if (!rows.length) {
     const filtered = value('query') || value('type') || value('since');
-    empty.append(node('p', filtered ? '没有匹配的素材' : trash ? '回收站为空' : '拖入文件或文件夹'));
+    const links = folders.emptyChildren();
+    if (links.childElementCount && !filtered && !descendants) empty.append(links);
+    else empty.append(node('p', filtered ? '没有匹配的素材' : trash ? '回收站为空' : inbox ? '都整理好了' : '拖入文件或文件夹'));
   }
   for (const tile of tiles.values()) tile.remove();
   tiles.clear();
@@ -257,7 +261,7 @@ function draw() {
 
 // Internal moves change membership only. Native file dragging is opt-in (Alt).
 type GroupDrag = {
-  pointer: number, tile: HTMLElement, ids: string[], source: string, epoch: number,
+  folder?: string, pointer: number, tile: HTMLElement, ids: string[], source: string, epoch: number,
   x: number, y: number, ghost?: HTMLElement, frame?: number, last?: PointerEvent
 };
 let moving: GroupDrag | undefined;
@@ -270,6 +274,7 @@ function markGroup(target: HTMLElement | null) {
   pointed?.classList.remove('dropTarget');
   pointed = target;
   pointed?.classList.add('dropTarget');
+  folders.hover(target);
 }
 function finishGroupDrag() {
   if (!moving) return;
@@ -289,22 +294,29 @@ function finishGroupDrag() {
   document.querySelectorAll('.inFlight').forEach(t => t.classList.remove('inFlight'));
   markGroup(null);
 }
+function beginFolderDrag(e: PointerEvent,id: string) {
+  if (busy || e.button!==0 || !e.isPrimary || e.pointerType==='touch') return;
+  finishGroupDrag();
+  moving = {pointer:e.pointerId,tile:$('collections'),ids:[],folder:id,
+    source:id,epoch:state.epoch,x:e.clientX,y:e.clientY};
+}
 function beginGroupDrag(e: PointerEvent,tile: HTMLElement,id: string) {
   if (e.button !== 0 || !e.isPrimary) return;
   tile.draggable = e.altKey;
   if (e.altKey || trash || busy || e.pointerType === 'touch') return;
   finishGroupDrag();
   moving = {pointer:e.pointerId,tile,ids:selected.has(id)?[...selected]:[id],
-    source:collection,epoch:state.epoch,x:e.clientX,y:e.clientY};
+    source:descendants?'':collection,epoch:state.epoch,x:e.clientX,y:e.clientY};
 }
 function hoverGroup(d: GroupDrag,e: PointerEvent) {
   const target = groupAt(e.clientX,e.clientY);
   const same = target && target.dataset.group === d.source;
   markGroup(same ? null : target);
-  const copy = !d.source || e.ctrlKey || e.metaKey;
-  const hint = same ? '已在当前分组' : target ? (copy ? '加入「' : '移至「') + target.textContent + '」'
-    : state.collections.length ? '拖至左侧分组' : '请先新建分组';
-  d.ghost!.textContent = d.ids.length + ' 项 · ' + hint;
+  const copy = !d.folder && (!d.source || e.ctrlKey || e.metaKey);
+  const hint = same ? '已在当前文件夹' : target
+    ? (copy ? '加入「' : '移至「') + folders.label(target.dataset.group!) + '」'
+    : state.collections.length ? '拖至左侧文件夹' : '请先新建文件夹';
+  d.ghost!.textContent = (d.folder?'文件夹':d.ids.length + ' 项')+' · '+hint;
 }
 function scrollGroups(d: GroupDrag) {
   const side = $('collections').parentElement!;
@@ -361,20 +373,15 @@ document.addEventListener('pointerup', e => {
   finishGroupDrag();
   if (!d.ghost) return;
   e.preventDefault();
-  if (!dest || dest === d.source || d.epoch !== state.epoch || trash || busy) {
-    if (!state.collections.length) notice('请先新建分组');
+  if (!dest || dest === d.source || d.epoch !== state.epoch || (trash && !d.folder) || busy) {
+    if ((document.elementFromPoint(e.clientX,e.clientY) as Element)?.closest('#inbox'))
+      notice('移出最后一个文件夹后，素材会自动回到待分类',true);
+    else if (!state.collections.length) notice('请先新建文件夹');
     return;
   }
   const unlink = d.source && !e.ctrlKey && !e.metaKey ? d.source : undefined;
-  const name = target!.textContent;
-  void action(async () => {
-    await api.edit(d.ids,{collection:dest,unlink},d.epoch);
-    await refresh();
-    if (state.epoch !== d.epoch) return;
-    notice(d.ids.length + ' 项已' + (unlink ? '移至' : '加入') + '「' + name + '」', true);
-    const landed = Array.from($('collections').children).find(el => (el as HTMLElement).dataset.group === dest);
-    landed?.classList.add('landed');
-  })();
+  void action(() => d.folder ? folders.move(d.folder,dest,d.epoch)
+    : folders.assign(d.ids,dest,d.epoch,unlink))();
 });
 document.addEventListener('pointercancel',finishGroupDrag);
 window.addEventListener('blur',finishGroupDrag);
@@ -428,7 +435,7 @@ function drawSelection() {
   }
   $('recover').hidden = $('purge').hidden = !trash;
   $('sendTrash').hidden = $('move').hidden = trash;
-  $('unlink').hidden = trash || !collection;
+  $('unlink').hidden = trash || !collection || descendants;
   const detail = $('details');
   detail.replaceChildren();
   if (!count) { detail.textContent = '未选中素材'; return; }
@@ -498,21 +505,26 @@ function imported(result: any) {
     result.cancelled && '已取消',
     result.added && `已导入 ${result.added} 项`,
     result.duplicate && `重复 ${result.duplicate} 项`,
-    result.trashed && `回收站已有 ${result.trashed} 项`,
+    result.trashed && `回收站已有 ${result.trashed} 项，请先恢复`,
     result.failures.length && `失败 ${result.failures.length} 项`
   ].filter(Boolean);
   notice(summary.join(' · ') || '没有可导入的文件', !lastFailures.length);
 }
-async function runImport(start: () => any) {
+async function runImport(start: () => any, target = currentCollection()) {
   if (!state.name || busy) return;
   busy = true;
   $('cancel').hidden = false;
-  try { imported(await start()); await refresh(); }
+  try {
+    const result=await start();
+    imported(result);
+    if (target && (result?.added || result?.duplicate)) folders.remember(target);
+    await refresh();
+  }
   finally { $('cancel').hidden = true; busy = false; }
 }
 const selectedIds = () => [...selected];
 const currentCollection = () => !trash && collection ? collection : null;
-async function edit(change: any) { await api.edit(selectedIds(), change); await refresh(); }
+async function edit(change: any) { await api.edit(selectedIds(), change, state.epoch); await refresh(); }
 
 click('new', async () => { if (await api.chooseLibrary(true)) { notice(''); await refresh(); } });
 click('open', async () => { if (await api.chooseLibrary(false)) { notice(''); await refresh(); } });
@@ -600,31 +612,25 @@ click('scan',async()=>{
 });
 click('restore', async () => { if (await api.restore()) { await refresh(); notice('素材库已恢复'); } });
 click('backup', async () => { notice('正在备份…'); if (await api.backup()) notice('备份完成', true); else notice('备份已取消', true); });
-click('import', () => runImport(() => api.chooseImport(false, currentCollection())));
-click('importDir', () => runImport(() => api.chooseImport(true, currentCollection())));
+click('import', () => runImport(() => api.chooseImport(false, currentCollection(),state.epoch)));
+click('importDir', () => runImport(() => api.chooseImport(true, currentCollection(),state.epoch)));
 click('cancel', () => api.cancel());
+const folders=createFolderUI();
+click('inbox', () => switchView('',false,'',true));
+click('descendants', async () => {
+  descendants = !descendants;
+  selected.clear();
+  viewport.scrollTop=0;
+  await refresh();
+});
 click('all', () => switchView('', false));
 click('trash', () => switchView('', true));
 click('inspect', () => {
   const show = $('inspect').getAttribute('aria-pressed') !== 'true';
   $('inspect').setAttribute('aria-pressed', String(show)); $('inspector').hidden = !show;
 });
-click('addCollection', async () => {
-  const input = await ask('新建分组', [field('name', '名称')]);
-  if (input?.name?.trim()) switchView(await api.collection(input.name), false);
-});
-click('removeCollection', async () => {
-  const confirmation = await ask('删除分组', [node('p', '只删除分组，保留素材。')]);
-  if (confirmation) { await api.removeCollection(collection); switchView('', false); }
-});
-click('move', async () => {
-  if (!state.collections.length) { notice('请先新建分组'); return; }
-  const label = node('label', '分组');
-  const select = document.createElement('select'); select.name = 'collection';
-  select.append(...state.collections.map(a => new Option(a.name, a.id))); label.append(select);
-  const choice = await ask('加入分组', [label]);
-  if (choice) await edit({ collection: choice.collection });
-});
+click('addCollection', () => folders.create());
+click('move', () => folders.chooseTarget());
 click('unlink', () => edit({ unlink: collection }));
 click('noteAction', async () => {
   const count = selected.size;
@@ -654,7 +660,7 @@ click('purge', async () => {
   notice(result.pending ? `已删除 ${result.removed} 项，剩余文件下次开库时清理`
     : `已永久删除 ${result.removed} 项素材`);
 });
-click('undo', async () => { notice(await api.undo() ? '已撤销上次整理' : '暂无可撤销操作', true); await refresh(); });
+click('undo', async () => { notice(await api.undo(state.epoch) ? '已撤销上次整理' : '暂无可撤销操作', true); await refresh(); });
 click('export', async () => { const count = await api.export(selectedIds()); if (count) notice(`已导出 ${count} 项原件`, true); });
 click('preview', () => showPreview(Math.max(0, rows.findIndex(a => selected.has(a.id)))));
 click('previous', () => showPreview(previewIndex - 1));
@@ -680,7 +686,7 @@ click('failed', () => {
   dialog.addEventListener('close', () => {
     if (dialog.returnValue === 'retry') {
       const indexes = Array.from($('failureList').querySelectorAll('input:checked'), el => Number(el.value));
-      void action(() => runImport(() => api.retry(lastBatch, indexes)))();
+      void action(() => runImport(() => api.retry(lastBatch, indexes),null))();
     }
   }, { once: true });
 });
@@ -699,7 +705,7 @@ document.addEventListener('dragover', event => {
   if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
   event.dataTransfer.dropEffect = state.name ? 'copy' : 'none';
-  const folder = groupAt(event.clientX,event.clientY);
+  const folder = (event.target as Element).closest<HTMLElement>('#inbox') || groupAt(event.clientX,event.clientY);
   markGroup(folder);
   viewport.classList.toggle('over',Boolean(state.name && !folder));
 });
@@ -710,8 +716,9 @@ document.addEventListener('drop', event => {
   if (!files.length) return;
   if (!state.name) { notice('请先打开素材库'); return; }
   if (busy) { notice('正在导入，请稍候'); return; }
-  const destination = groupAt(event.clientX,event.clientY)?.dataset.group || currentCollection();
-  void action(() => runImport(() => api.drop(files, destination)))();
+  const destination = (event.target as Element).closest('#inbox') ? null
+    : groupAt(event.clientX,event.clientY)?.dataset.group || currentCollection();
+  void action(() => runImport(() => api.drop(files, destination, state.epoch),destination))();
 });
 grid.addEventListener('keydown', event => {
   if (event.isComposing || !rows.length) return;

@@ -18,7 +18,7 @@ try {
     lib.edit([lib.list()[0].id],{note:'保留',addTags:['靛蓝']});
     await writeFile(profile,JSON.stringify({path}));
   }
-  const [asset]=lib.list({query:'靛蓝',collection:lib.navigation().collections[0].id});
+  const [asset]=lib.list({query:'靛蓝',collection:lib.navigation().collections.find(c=>c.name==='参考').id});
   assert.equal(asset.note,'保留');
   assert.equal(await digest(lib.object(asset.hash)),await digest(icon));
   if (!seed) {

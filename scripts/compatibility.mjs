@@ -19,6 +19,11 @@ try {
   const ids = prior.list().map(a=>a.id);
   prior.edit(ids,{note:'保留备注',addTags:['升级']});
   prior.edit(ids.slice(0,10),{trash:true});
+  const second=prior.collection('灵感');
+  prior.edit(ids.slice(0,20),{collection:second});
+  prior.edit(ids.slice(-3),{unlink:group});
+  const pairs=lib=>lib.db.prepare('SELECT asset,collection FROM membership ORDER BY 1,2').all();
+  const expected=pairs(prior);
   const backup=await prior.backup(base);
   await prior.close();
   await rm(files,{recursive:true});
@@ -28,8 +33,13 @@ try {
     for(let round=0;round<3;round++) {
       const lib=await Library.open(root);
       try {
-        assert.equal(lib.list({collection:group,query:'升级'}).length,240);
+        assert.equal(lib.list({collection:group,query:'升级'}).length,237);
         assert.equal(lib.list({trash:true}).length,10);
+        assert.equal(lib.list({inbox:true}).length,3);
+        assert.equal(lib.list({collection:second}).length,10);
+        assert.deepEqual(pairs(lib),expected);
+        assert.equal(lib.folder(group).parent,null);
+        assert.equal(lib.folder(second).parent,null);
         assert.equal(lib.asset(ids[0]).note,'保留备注');
         assert.deepEqual(await lib.audit(),{checked:250,bad:0});
         assert.equal(lib.protectionError,'');
@@ -40,5 +50,5 @@ try {
       } finally {await lib.close();}
     }
   }
-  console.log('250 个文件、旧库与旧备份、三次重开、标签分组及回收站校验通过');
+  console.log('250 个文件、旧库与旧备份、三次重开、多归属、待分类、标签与回收站校验通过');
 } finally {await rm(base,{recursive:true,force:true});}
