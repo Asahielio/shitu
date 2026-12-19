@@ -1,0 +1,102 @@
+.search,.galleryTools,.density,.prefsFooter,#preferences header,#pages label,.fitChoices {
+  display:flex;align-items:center;gap:10px
+}
+.search {width:min(56vw,920px);min-width:100px;flex-shrink:1;color:var(--muted);background:var(--quiet);border-radius:9px;padding-inline:13px}
+.search:focus-within {box-shadow:0 0 0 1px var(--mark)}
+.search input {border:none;outline:none;background:none;flex:1;min-width:0;padding:9px 0;color:var(--text)}
+.top>*:not(.search,.flex) {flex-shrink:0}
+.top .flex {flex:auto}
+#settings {padding:8px}
+#settings svg,#inspect svg {width:19px;height:19px}
+.noLibrary .search {display:none}
+main {grid-template-rows:auto auto minmax(0,1fr) auto;container-type:inline-size}
+.viewport {grid-row:3;overflow-anchor:none}
+.batch {grid-row:4}
+.noLibrary .viewport {grid-row:1}
+.heading {padding-block:17px 13px;min-height:66px}
+.heading h1 {min-width:52px}
+#count {font-variant-numeric:tabular-nums}
+.galleryTools {flex:none;gap:4px}
+#sort,#descendants,#descendants[aria-pressed=true] {background:transparent;border-color:transparent;font-size:13px}
+#sort {padding-inline:4px}
+#sort option {background:var(--panel)}
+#descendants {color:var(--muted)}
+#descendants[aria-pressed=true],#filter[aria-pressed=true],#filter.hasFilter {color:var(--mark)}
+#filter.hasFilter {box-shadow:inset 0 0 0 1px var(--mark)}
+.filters {padding-block:0 12px;justify-content:flex-end}
+.density {border-left:1px solid var(--line);padding-left:17px;margin-left:7px;gap:8px}
+.density input {width:clamp(92px,9vw,176px);cursor:pointer}
+#columnCount {font-size:13px;color:var(--text);font-variant-numeric:tabular-nums;min-width:35px;text-align:right;white-space:nowrap}
+@container (width < 710px) {
+  .heading {flex-wrap:wrap;gap:4px;padding-block:9px}
+  .heading h1 {max-width:58%}
+  .galleryTools {width:100%;justify-content:flex-end}
+  .density {flex:1}
+  .density input {flex:1;min-width:50px}
+}
+@container (width < 420px) {
+  .density svg {display:none}
+  .density {padding-left:6px;margin-left:0}
+}
+#grid.noNames .tile {grid-template-rows:minmax(0,1fr)}
+.noNames .tileName {display:none}
+.tileName {text-align:center;padding-inline:4px}
+.fillTiles .surface :is(img,canvas) {object-fit:cover}
+#grid.single .surface {background:transparent}
+#grid.single .tile:not([aria-selected=true]) .surface {border-radius:0}
+#grid.single .tileName {text-align:center}
+#preferences {width:min(740px,94vw);max-width:none;padding:0;overflow:hidden;border-radius:16px;
+  box-shadow:0 30px 100px #0006}
+#preferences header,.prefsFooter {justify-content:space-between;padding:13px 22px}
+#preferences header {border-bottom:1px solid var(--line)}
+#prefsTitle,#pages h3 {margin:0;font-size:18px}
+#pages h3 {margin-bottom:14px}
+#closeSettings {background:transparent;border:0;font-size:23px;line-height:1;padding:4px 8px}
+.prefsBody {display:grid;grid-template-columns:176px minmax(0,1fr);height:min(448px,100vh - 174px)}
+#prefsNav {border-right:1px solid var(--line);align-content:start;padding:18px 12px;gap:5px;overflow:auto}
+#prefsNav button {padding:11px 16px}
+#pages {background:var(--bg);overflow:auto;padding:23px 28px}
+#pages label {justify-content:space-between;min-height:46px;gap:16px;border-bottom:1px solid var(--quiet)}
+#pages label input[type=range] {margin-left:auto;width:45%;cursor:pointer;padding:0}
+#pages output {min-width:45px;color:var(--mark);font-variant-numeric:tabular-nums;text-align:right}
+#pages select {padding:5px 9px}
+#pages input[type=checkbox] {appearance:none;border-radius:20px;width:36px;height:21px;cursor:pointer;padding:2px;margin:0;background:var(--line);border:0}
+#pages input[type=checkbox]:checked {background:var(--accent)}
+#pages input[type=checkbox]::before {content:'';display:block;width:17px;height:17px;border-radius:50%;background:var(--text)}
+#pages input:checked::before {transform:translateX(15px);background:contrast-color(var(--accent))}
+.fitChoices {margin:13px 0 5px}
+.fitChoices button {flex:1;display:flex;align-items:center;justify-content:center;gap:12px;padding:12px;background:transparent;color:var(--muted)}
+.fitChoices button[aria-pressed=true] {border-color:var(--mark);color:var(--mark);background:color-mix(in srgb,var(--mark) 7%,transparent)}
+.fitChoices i {width:40px;height:32px;border:1px solid currentColor;border-radius:4px;display:grid;place-items:center}
+.fitChoices i::after {content:'';background:currentColor;width:100%;height:100%;clip-path:polygon(0 74%,33% 28%,58% 63%,76% 41%,100% 67%,100% 100%,0 100%)}
+#contain i::after {width:70%;height:74%}
+#pages p,#prefsStatus {color:var(--muted);font-size:13px;line-height:1.8;overflow-wrap:anywhere}
+.backupActions {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.prefsFooter {border-top:1px solid var(--line)}
+#resetPrefs {color:var(--muted);border:0;background:none}
+#doneSettings {min-width:88px}
+#groupGhost.picture {padding:5px;max-width:none;transform:rotate(-3deg) scale(1.03);transform-origin:50% 65%;box-shadow:0 16px 38px #0007}
+.picture .surface {height:100%;width:100%;border-radius:7px}
+.picture small {position:absolute;right:7px;bottom:7px;background:var(--accent);color:contrast-color(var(--accent));padding:3px 8px;border-radius:12px}
+#dropSlot {position:absolute;pointer-events:none;border:2px dashed var(--mark);border-radius:10px;background:color-mix(in srgb,var(--mark) 10%,transparent)}
+#grid.reordering .inFlight {opacity:0}
+#grid.reordering .tile {will-change:translate}
+#grid .tile.inFlight {pointer-events:none}
+@media(prefers-reduced-motion:no-preference) {
+  #pages input::before {transition:transform 165ms var(--enter)}
+  #grid.reordering .tile {transition:translate 220ms var(--enter)}
+  #dropSlot {transition:opacity 120ms var(--enter),scale 120ms var(--enter)}
+  #groupGhost.picture {transition:transform 150ms var(--enter)}
+  @starting-style {
+    #dropSlot {opacity:0;scale:.96}
+    #groupGhost.picture {transform:rotate(0) scale(.97)}
+  }
+}
+body.quietMotion *,body.quietMotion *::before,body.quietMotion *::after,body.quietMotion *::backdrop,body.quietMotion *::details-content {
+  transition:none!important;animation:none!important
+}
+body.quietMotion #groupGhost.picture {transform:none}
+body.quietMotion .tile:hover .surface {transform:none}
+@media(prefers-reduced-motion:reduce) {
+  #groupGhost.picture,.tile:not(.inFlight):hover .surface {transform:none}
+}

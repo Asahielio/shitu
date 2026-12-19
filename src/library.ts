@@ -504,7 +504,51 @@ export class Library {
     return result;
   }
 
-  list({ query = '', collection = '', trash = false, type = '', since = '', inbox = false, descendants = false } = {}) {
+  // Optional format-3 extension. Opening an existing library never rebuilds it.
+  hasOrder() {
+    return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='gallery_order'").get();
+  }
+
+  orderKey(collection = '', inbox = false, descendants = false) {
+    return collection ? (descendants ? 'tree:' : 'folder:') + collection : inbox ? 'inbox' : 'all';
+  }
+
+  reorder(view: any, expected: string[], next: string[]) {
+    const {collection='', inbox=false, descendants=false} = view;
+    if (typeof collection !== 'string' || typeof inbox !== 'boolean' || typeof descendants !== 'boolean'
+      || (descendants && !collection) || (inbox && collection) || view.trash
+      || !Array.isArray(expected) || !Array.isArray(next)) throw new Error('请重新选择浏览范围');
+    const scope = this.orderKey(collection,inbox,descendants);
+    const previous = transaction(this.db, () => {
+      if (collection) this.folder(collection);
+      const current = this.list({collection,inbox,descendants,sort:'custom',idsOnly:true}).map(row=>row.id);
+      const allowed = new Set(current);
+      if (expected.length!==current.length || expected.some((id,i)=>id!==current[i]) ||
+          next.length!==current.length || new Set(next).size!==current.length || next.some(id=>!allowed.has(id)))
+        throw new Error('列表已变化，请重新排序');
+      if (next.every((id,i)=>id===current[i])) return;
+      this.db.exec(`CREATE TABLE IF NOT EXISTS gallery_order (
+        scope TEXT NOT NULL, asset TEXT NOT NULL REFERENCES asset(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL, PRIMARY KEY(scope,asset)
+      ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS order_asset ON gallery_order(asset)`);
+      const old = this.db.prepare('SELECT asset FROM gallery_order WHERE scope=? ORDER BY position,asset').all(scope)
+        .map(r=>String(r.asset));
+      // Preserve the slots of temporarily absent (e.g. trashed) items.
+      let cursor = 0;
+      const ordered = old.map(id=>allowed.has(id) ? next[cursor++] : id).concat(next.slice(cursor));
+      this.writeOrder(scope,ordered);
+      return old;
+    });
+    if (previous) this.undoAction = () => this.writeOrder(scope,previous);
+  }
+
+  private writeOrder(scope: string, ids: string[]) {
+    this.db.prepare('DELETE FROM gallery_order WHERE scope=?').run(scope);
+    const add = this.db.prepare('INSERT INTO gallery_order(scope,asset,position) VALUES(?,?,?)');
+    ids.forEach((id,i)=>add.run(scope,id,i));
+  }
+
+  list({ query = '', collection = '', trash = false, type = '', since = '', inbox = false, descendants = false, sort = 'recent', idsOnly = false } = {}) {
     const clauses = ['a.trashed=?'];
     const params: any[] = [Number(trash)];
     if (inbox) {
@@ -523,8 +567,14 @@ export class Library {
       clauses.push('(instr(fold(a.name),?) OR instr(fold(a.note),?) OR EXISTS(SELECT 1 FROM tag WHERE asset=a.id AND instr(norm,?)))');
       params.push(term, term, term);
     }
-    return this.db.prepare(`SELECT a.*, (SELECT json_group_array(value) FROM tag WHERE asset=a.id) tags
-      FROM asset a WHERE ${clauses.join(' AND ')} ORDER BY added DESC,id`).all(...params).map(a => ({ ...a, tags: JSON.parse(a.tags) }));
+    const manual = !trash && sort==='custom' && this.hasOrder();
+    const joinOrder = manual ? 'LEFT JOIN gallery_order g ON g.asset=a.id AND g.scope=?' : '';
+    if (manual) params.unshift(this.orderKey(collection,inbox,descendants));
+    const order = manual ? 'g.position IS NULL,g.position,' : sort==='name' ? 'fold(a.name),' : '';
+    const fields = idsOnly ? 'a.id' : 'a.*, (SELECT json_group_array(value) FROM tag WHERE asset=a.id) tags';
+    const result = this.db.prepare(`SELECT ${fields} FROM asset a ${joinOrder}
+      WHERE ${clauses.join(' AND ')} ORDER BY ${order}a.added DESC,a.id`).all(...params);
+    return idsOnly ? result : result.map(a => ({ ...a, tags: JSON.parse(a.tags) }));
   }
 
   navigation() {
@@ -532,8 +582,14 @@ export class Library {
       counts: this.db.prepare(`SELECT count(*) FILTER(WHERE trashed=0) AS allCount,
         count(*) FILTER(WHERE trashed=1) AS trashCount,
         count(*) FILTER(WHERE trashed=0 AND ${unfiled}) AS inboxCount FROM asset a`).get(),
-      collections: this.db.prepare(`SELECT c.id,c.name,c.parent_id AS parent,count(a.id) AS total
-      FROM collection c LEFT JOIN membership m ON c.id=m.collection
+      collections: this.db.prepare(`WITH RECURSIVE tree(root,id) AS (
+        SELECT id,id FROM collection UNION ALL
+        SELECT t.root,c.id FROM tree t JOIN collection c ON c.parent_id=t.id
+      ), totals AS (
+        SELECT t.root,count(DISTINCT m.asset) n FROM tree t JOIN membership m ON m.collection=t.id
+        JOIN asset a ON a.id=m.asset WHERE a.trashed=0 GROUP BY t.root
+      ) SELECT c.id,c.name,c.parent_id AS parent,count(a.id) AS total,coalesce(totals.n,0) AS combined
+      FROM collection c LEFT JOIN totals ON totals.root=c.id LEFT JOIN membership m ON c.id=m.collection
       LEFT JOIN asset a ON m.asset=a.id AND a.trashed=0
       GROUP BY c.id ORDER BY c.name`).all(),
       types: this.db.prepare("SELECT DISTINCT type FROM asset WHERE type<>'' ORDER BY type").all().map(a => a.type),
@@ -609,10 +665,14 @@ export class Library {
   removeCollection(id: string) {
     const {row,children,unfiled} = this.dissolution(id);
     const members = this.db.prepare('SELECT asset FROM membership WHERE collection=?').all(id);
+    const scopes = [this.orderKey(id),this.orderKey(id,false,true)];
+    const orders = this.hasOrder() ? scopes.map(scope=>this.db.prepare(
+      'SELECT asset FROM gallery_order WHERE scope=? ORDER BY position').all(scope).map(r=>String(r.asset))) : [];
     // Temporarily free the name in case a child has the same name as its parent.
     const rename = this.db.prepare('UPDATE collection SET name=? WHERE id=?');
     const move = this.db.prepare('UPDATE collection SET parent_id=? WHERE id=?');
     transaction(this.db, () => {
+      orders.forEach((_,i)=>this.writeOrder(scopes[i],[]));
       rename.run(uid(),id);
       for (const child of children) move.run(row.parent,child.id);
       this.db.prepare('DELETE FROM collection WHERE id=?').run(id);
@@ -625,6 +685,7 @@ export class Library {
         move.run(id,child.id);
       }
       rename.run(row.name,id);
+      orders.forEach((ids,i)=>this.writeOrder(scopes[i],ids));
       const insert = this.db.prepare('INSERT INTO membership(asset,collection) VALUES(?,?)');
       for (const member of members) insert.run(member.asset,id);
       checkTree(this.db);

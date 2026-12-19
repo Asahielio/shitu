@@ -42,8 +42,8 @@ function createFolderUI() {
     }
     recent = recent.filter(id=>index.has(id));
     for (const id of open) if (!index.has(id)) open.delete(id);
-    paint();
     heading();
+    paint();
   }
   function path(id: string) {
     const parts = [];
@@ -100,7 +100,9 @@ function createFolderUI() {
         row.setAttribute('role','treeitem');
         row.setAttribute('aria-level',String(depth));
         row.setAttribute('aria-selected',String(collection===id));
-        row.setAttribute('aria-label',label(id)+'，本层 '+item.total+' 项');
+        const aggregate = collection===id ? descendants : gallery.prefs.includeChildren;
+        const totalCount = aggregate ? item.combined : item.total;
+        row.setAttribute('aria-label',label(id)+(aggregate?'，含子文件夹 ':'，本层 ')+totalCount+' 项');
         row.style.setProperty('--depth',String(Math.min(depth-1,5)));
         row.title = label(id);
         const arrow = node('span');
@@ -114,7 +116,7 @@ function createFolderUI() {
         name.className = 'folderName';
         const total = node('span');
         total.className = 'groupTotal';
-        total.dataset.count = String(item.total);
+        total.dataset.count = String(totalCount);
         const more = node('span','•••');
         more.dataset.part = 'menu';
         more.title = '更多操作';

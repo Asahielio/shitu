@@ -84,6 +84,10 @@ test('external backup survives offline drive, replacement volume, retry and comp
   await writeFile(file,'new');
   const parent=lib.collection('项目'),child=lib.collection('封面',parent);
   await lib.import([file],child,()=>{},()=>false);
+  const before=lib.list().map(a=>a.id);
+  const custom=before.toReversed();
+  lib.reorder({},before,custom);
+  await lib.protect();
   assert.ok(lib.externalError);
   assert.equal(lib.protectionError,'');
   await mkdir(target.root);
@@ -104,6 +108,7 @@ test('external backup survives offline drive, replacement volume, retry and comp
   const restored=await Library.open(await Library.restore(join(target.root,'.shitu-history',point),dest));
   try {
     assert.deepEqual(await restored.audit(),{checked:2,bad:0});
+    assert.deepEqual(restored.list({sort:'custom'}).map(a=>a.id),custom);
     assert.equal(restored.folder(child).parent,parent);
     assert.equal(restored.list({collection:parent,descendants:true}).length,1);
     assert.equal(restored.list({inbox:true}).length,1);

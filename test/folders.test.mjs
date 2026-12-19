@@ -219,3 +219,68 @@ test('5 万素材与千个目录的范围、去重计数和回收站',async t=>{
     t.diagnostic('统计、待分类和整树列表共 '+Math.round(performance.now()-start)+' ms');
   } finally {db.db.exec('ROLLBACK');}
 });
+
+test('独立网格排序、回滚、恢复、永久删除和原件完整性',async t=>{
+  const {db,dir,root}=await fixture(t);
+  const parent=db.collection('设计'), child=db.collection('包装',parent);
+  const input=await dir('文件');
+  for(let i=0;i<6;i++) await writeFile(join(input,i+'.png'),'content'+i);
+  await add(db,[input]);
+  const order=(lib,view={})=>lib.list({...view,sort:'custom'}).map(a=>a.id);
+  const ids=order(db);
+  const reversed=ids.toReversed();
+  const inbox={inbox:true}, folder={collection:parent}, tree={...folder,descendants:true};
+  db.reorder(inbox,ids,reversed);
+  assert.deepEqual(order(db,inbox),reversed);
+  db.edit(ids.slice(0,4),{collection:parent});
+  db.edit(ids.slice(2),{collection:child});
+  const original=relations(db);
+  assert.equal(db.navigation().collections.find(c=>c.id===parent).combined,6);
+  const layer=ids.slice(0,4);
+  db.reorder(folder,layer,layer.toReversed());
+  db.reorder(tree,ids,reversed);
+  assert.deepEqual(order(db),ids);
+  assert.deepEqual(order(db,folder),layer.toReversed());
+  assert.deepEqual(order(db,{collection:child}),ids.slice(2));
+  assert.deepEqual(order(db,tree),reversed);
+  assert.deepEqual(relations(db),original);
+  assert.throws(()=>db.reorder(tree,ids,reversed),/列表已变化/);
+  assert.throws(()=>db.reorder(tree,reversed,ids.map(()=>ids[0])),/列表已变化/);
+  assert.throws(()=>db.reorder(tree,reversed,[...ids.slice(1),'wrong']),/列表已变化/);
+  assert.throws(()=>db.reorder({trash:true},ids,reversed));
+  const steps=db.undoStack.length;
+  db.db.exec("CREATE TEMP TRIGGER fail_order BEFORE INSERT ON gallery_order WHEN NEW.position=2 BEGIN SELECT RAISE(ABORT,'stop'); END");
+  assert.throws(()=>db.reorder(tree,reversed,ids),/stop/);
+  db.db.exec('DROP TRIGGER fail_order');
+  assert.deepEqual(order(db,tree),reversed);
+  assert.equal(db.undoStack.length,steps);
+  db.undo();
+  assert.deepEqual(order(db,tree),ids);
+  db.reorder(tree,ids,reversed);
+  db.edit([ids[1]],{trash:true});
+  const visible=order(db,tree);
+  db.reorder(tree,visible,visible.toReversed());
+  db.undo();db.undo();
+  assert.deepEqual(order(db,tree),reversed);
+  db.removeCollection(parent);
+  db.undo();
+  assert.deepEqual(order(db,tree),reversed);
+  await db.protect();
+  assert.equal(db.protectionError,'');
+  const point=join(root,'.shitu-history',db.lastPoint);
+  await db.close();
+  for(const path of [root,await Library.restore(point,await dir('恢复'))]) {
+    const lib=await Library.open(path);
+    try {
+      assert.deepEqual(order(lib,tree),reversed);
+      assert.deepEqual(order(lib,folder),layer.toReversed());
+      assert.deepEqual(relations(lib),original);
+      assert.deepEqual(await lib.audit(),{checked:6,bad:0});
+      for(const item of lib.list()) assert.equal(await digest(lib.object(item.hash)),item.hash);
+      lib.edit([ids[0]],{trash:true});
+      await lib.purge([ids[0]]);
+      assert.deepEqual(order(lib,tree),reversed.slice(0,-1));
+      assert.equal(lib.db.prepare('SELECT count(*) n FROM gallery_order WHERE asset=?').get(ids[0]).n,0);
+    } finally { await lib.close(); }
+  }
+});

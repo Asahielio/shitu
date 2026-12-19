@@ -59,7 +59,7 @@ function handler(name: string, action: (...args: any[]) => any, serialized = fal
     const run = async () => {
       try {
         const result = await action(...args);
-        if (['edit','collection','change-collection','remove-collection','undo','repair'].includes(name)) await library?.protect();
+        if (['edit','reorder','collection','change-collection','remove-collection','undo','repair'].includes(name)) await library?.protect();
         return result;
       }
       catch (error) { throw new Error(message(error)); }
@@ -338,6 +338,7 @@ app.whenReady().then(async () => {
   folderAction('change-collection', (lib,id,change) => lib.changeCollection(id,change));
   folderAction('dissolution', (lib,id) => lib.dissolution(id));
   folderAction('remove-collection', (lib,id) => lib.removeCollection(id));
+  folderAction('reorder', (lib,view,expected,next) => lib.reorder(view,expected,next));
   folderAction('undo', lib => lib.undo());
   handler('purge', async (ids, epoch) => {
     if (epoch !== mediaEpoch) throw new Error('素材库已切换，请重新选择');

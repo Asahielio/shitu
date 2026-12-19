@@ -4,27 +4,33 @@
 <h1 align="center">拾图 · Shitu</h1>
 <p align="center">把散落在电脑里的参考图收进一个库。先收进待分类，再拖到多层文件夹。按标签找图，裁好直接复制。</p>
 <p align="center">
-  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.14/Shitu-0.1.14-win-x64.exe"><b>下载 Windows 版</b></a>　·　
-  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.14/Shitu-0.1.14-mac-arm64.dmg"><b>下载 Mac 版</b></a>　·　
+  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.15/Shitu-0.1.15-win-x64.exe"><b>下载 Windows 版</b></a>　·　
+  <a href="https://github.com/Asahielio/shitu/releases/download/v0.1.15/Shitu-0.1.15-mac-arm64.dmg"><b>下载 Mac 版</b></a>　·　
   <a href="docs/guide.md">使用说明</a>
 </p>
 
 ## 下载与安装
 
-**v0.1.14 试用版** · 简体中文 · 无需注册 · 可离线使用
+**v0.1.15 试用版** · 简体中文 · 无需注册 · 可离线使用
 
 | 电脑 | 安装包 | 下载后怎么做 |
 | --- | --- | --- |
-| Windows 64 位，Intel 或 AMD 处理器 | [EXE](https://github.com/Asahielio/shitu/releases/download/v0.1.14/Shitu-0.1.14-win-x64.exe) | 运行安装包，在开始菜单打开「拾图」 |
-| Mac，Apple 芯片（M 系列） | [DMG](https://github.com/Asahielio/shitu/releases/download/v0.1.14/Shitu-0.1.14-mac-arm64.dmg) | 打开磁盘映像，将 Shitu 拖到「应用程序」再打开 |
+| Windows 64 位，Intel 或 AMD 处理器 | [EXE](https://github.com/Asahielio/shitu/releases/download/v0.1.15/Shitu-0.1.15-win-x64.exe) | 运行安装包，在开始菜单打开「拾图」 |
+| Mac，Apple 芯片（M 系列） | [DMG](https://github.com/Asahielio/shitu/releases/download/v0.1.15/Shitu-0.1.15-mac-arm64.dmg) | 打开磁盘映像，将 Shitu 拖到「应用程序」再打开 |
 
 只需下载对应系统的一个安装包。发布页的 **Source code** 是开发用源码。暂未提供 Intel Mac、Linux 或手机安装包。
 
-> 当前安装包未签名，Mac 版未公证，系统可能拦截。请从[项目发布页](https://github.com/Asahielio/shitu/releases/tag/v0.1.14)下载并[核对文件](docs/guide.md#verify)。建议先用几张副本试用。可在[自动测试记录](https://github.com/Asahielio/shitu/actions)查看安装、升级、恢复和桌面测试结果。
+> 当前安装包未签名，Mac 版未公证，系统可能拦截。请从[项目发布页](https://github.com/Asahielio/shitu/releases/tag/v0.1.15)下载并[核对文件](docs/guide.md#verify)。建议先用几张副本试用。可在[自动测试记录](https://github.com/Asahielio/shitu/actions)查看安装、升级、恢复和桌面测试结果。
+
+## 看整组，排顺序
+
+点父文件夹就能看到全部下级图片，同一张只显示一次。右上角拖动滑块，从一行一张调整到八张。图片默认完整显示。点齿轮可以把上限调到十二列，也可以调整间距、隐藏文件名。
+
+选择「自定义排序」，把图片拖到虚线框里。父文件夹的排列和子文件夹互相独立。按 Esc 取消，放下后可点「撤销」。拖到左侧文件夹才会改变归属。
 
 ## 先保护好图片
 
-**从旧版升级**　先用旧版在另一块盘创建整库备份，再退出旧版。首次打开会额外复制一份原件并升级图库，请留足空间。原有分组会变成顶层文件夹，未归档图片会出现在「待分类」。升级后旧版本无法直接打开新库。
+**从旧版升级**　先用旧版在另一块盘创建整库备份，再退出旧版。从 v0.1.14 更新沿用格式 3，无需重建图库。首次打开格式 1 或 2 的图库会另存一份升级前备份，请额外预留整库空间。
 
 把另一块硬盘接上，在「素材库 → 自动备份位置」选择目录。重装系统丢失索引时会自动扫描，也能点「扫描本地硬盘」找回图库或备份。
 
