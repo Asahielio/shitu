@@ -191,21 +191,24 @@ window.viewer = (() => {
       controls();
     }
   }
-  surface.onpointermove = updateDrag;
+  surface.onpointermove = e => {
+    if (e.buttons & 1) updateDrag(e);
+  };
   // Some devices coalesce the last movement into pointerup.
   surface.onpointerup = e => {
     if (!drag || drag.id !== e.pointerId) return;
     updateDrag(e);
-    if (cropping) {
-      corner = region ? null : drag.start;
-      controls();
-    }
+    if (cropping) corner = region ? null : drag.start;
+    // End synchronously. A later mouse move must not touch the released region,
+    // even if lostpointercapture has not arrived yet.
+    drag = null;
+    controls();
   };
-  surface.onpointercancel = e => {
-    if (cropping && drag?.id === e.pointerId) { region = drag.previous; controls(); }
-  };
-  surface.onlostpointercapture = e => {
-    if (drag?.id === e.pointerId) { drag = null; paint(); }
+  surface.onpointercancel = surface.onlostpointercapture = e => {
+    if (drag?.id !== e.pointerId) return;
+    if (cropping) region = drag.previous;
+    drag = null;
+    controls();
   };
   for (const id of ['fit','wide','actual']) $(id).onclick = () => position(id);
   $('smaller').onclick = () => zoom(.8);

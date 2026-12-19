@@ -373,18 +373,27 @@ try {
   assert.ok(await js("$('mainTools').hidden && !$('snipping').hidden && $('editing').hidden"));
   assert.equal(await hoverTips('#snipping button'),4);
   console.log('通过：21 个图标悬停、键盘聚焦、编辑与裁剪布局');
-  const [x,y]=await js("(()=>{const r=$('plane').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()");
+  const stableCrop=async()=>{
+    await until("!$('editing').offsetHeight && !$('viewerInfo').offsetHeight && !$('snipping').hidden && Math.abs($('plane').getBoundingClientRect().height-$('previewSurface').clientHeight)<1");
+    return js("(()=>{const r=$('plane').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,r.width,r.height]})()");
+  };
+  const [x,y,w,h]=await stableCrop();
   for (const [px,py] of [[x+25,y+35],[x-25,y-35]]) {
     await mouse('mousePressed',px,py);
     await mouse('mouseReleased',px,py);
   }
   assert.equal(await js("$('copyCrop').disabled"),false);
   const twoPoints=await js("$('region').textContent");
-  await click('cancelCrop');await click('snip');await sleep(260);
-  // Regression: quick drag with a release at a different position and no move.
-  await mouse('mousePressed',x-25,y-35);
-  await mouse('mouseReleased',x+25,y+35);
+  await click('cancelCrop');await click('snip');
+  assert.deepEqual(await stableCrop(),[x,y,w,h]);
+  // Regression: quick release with no intermediate move. Hover after release
+  // must not resize the crop even if pointer capture has not been lost yet.
+  await mouse('mouseMoved',x-25,y-35,{button:'none',buttons:0});
+  await mouse('mousePressed',x-25,y-35,{buttons:1});
+  await mouse('mouseReleased',x+25,y+35,{buttons:0});
   assert.equal(await js("$('copyCrop').disabled"),false);
+  assert.equal(await js("$('region').textContent"),twoPoints);
+  await mouse('mouseMoved',x+32,y-11,{button:'none',buttons:0});
   assert.equal(await js("$('region').textContent"),twoPoints);
   await mouse('mousePressed',x-40,y-50);await mouse('mouseMoved',x+40,y+50,{buttons:1});await mouse('mouseReleased',x+40,y+50);
   const cropBefore=await js("$('region').textContent");
