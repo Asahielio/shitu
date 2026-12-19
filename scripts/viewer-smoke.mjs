@@ -249,12 +249,28 @@ try {
   await click('wide');await click('next');
   await until("$('dimensions').textContent.includes('8000')");
   assert.ok(await js(inside));
-  await send('Emulation.setDeviceMetricsOverride',{width:790,height:590,deviceScaleFactor:1,mobile:false});
-  await sleep(230);assert.ok(await js(inside));
+  // Device emulation returns before Chromium delivers the new viewport to
+  // ResizeObserver. Require the new size, the expected fit and stable edges.
+  async function fitAfterResize(width,height,deviceScaleFactor) {
+    const changed=await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor,mobile:false});
+    assert.ok(!changed.error,JSON.stringify(changed.error));
+    const geometry=`(()=>{const r=$('plane').getBoundingClientRect(),s=$('previewSurface').getBoundingClientRect();
+      const fitWidth=Math.min(s.width,s.height*2,8000);
+      return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio,plane:r.toJSON(),surface:s.toJSON(),
+        fits:innerWidth===${width} && innerHeight===${height} && Math.abs(devicePixelRatio-${deviceScaleFactor})<0.01 &&
+          $('fit').getAttribute('aria-pressed')==='true' && Math.abs(r.width-fitWidth)<=2 && ${inside}}})()`;
+    let previous=false,sample;
+    for(let n=0;n<50;n++) {
+      sample=await js(geometry);
+      if (previous && sample.fits) return;
+      previous=sample.fits;
+      await sleep(60);
+    }
+    assert.fail('缩放后未稳定适应窗口 '+JSON.stringify(sample));
+  }
+  for(const width of [790,1024,800,1080,790]) await fitAfterResize(width,590,1);
   for (const deviceScaleFactor of [1.25,1.5,2,1]) {
-    await send('Emulation.setDeviceMetricsOverride',{width:790,height:590,deviceScaleFactor,mobile:false});
-    await sleep(120);
-    assert.ok(await js(inside));
+    await fitAfterResize(790,590,deviceScaleFactor);
     await click('actual'); await click('fit');
     assert.ok(await js(inside));
   }
